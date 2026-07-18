@@ -1,0 +1,95 @@
+<p align="center">
+  <img src="assets/logo.png" alt="MatrixSec Labs" width="180">
+</p>
+
+<h1 align="center">SurfaceMatrix ｜ 暴露矩阵</h1>
+
+<p align="center">
+  <b>Open-source Continuous Threat Exposure Management (CTEM).</b><br>
+  See your real attack surface. Fix what an attacker would actually reach — not what a scanner counted.
+</p>
+
+<p align="center">
+  <i>Self-hosted · Data stays yours · No per-asset licensing</i><br>
+  A <a href="https://github.com/MatrixSec-Labs">MatrixSec Labs</a> project
+</p>
+
+---
+
+> **中文速览**：SurfaceMatrix 是 MatrixSec Labs 的旗舰开源产品——一个持续威胁暴露管理(CTEM)平台。它不重复造扫描器,而是**编排成熟开源引擎 + 统一暴露图谱 + 按真实可利用性排序 + 整改闭环 + AI 降噪研判**,帮你把"一堆漏洞"变成"少数真正该先修的暴露"。可完全自托管,数据不出本地,不按资产数收费。
+
+## Why SurfaceMatrix?
+
+Vulnerability management has hit a wall. Scanners emit thousands of findings ranked by CVSS; teams drown while the exposures an attacker would *actually* chain go unfixed. Gartner's answer is **CTEM** — scope, discover, prioritize, **validate**, mobilize — and organizations that run it are meaningfully less likely to be breached.
+
+Most CTEM/ASM platforms that do this well are **closed SaaS, priced per asset, and want to hold your data.** SurfaceMatrix takes the opposite position:
+
+- **Open-source core** — the discovery, graph, prioritization and remediation workflow are open. No security capability sits behind a paywall.
+- **Self-hosted, data-sovereign** — runs in your environment; findings and asset data never leave it. Bring your own LLM endpoint.
+- **No per-asset tax** — scan 100 or 100,000 assets; the software doesn't meter you.
+- **Stands on proven engines** — we don't reinvent scanners. We orchestrate the best OSS and add the layer that's actually hard.
+
+## What it does
+
+| Stage (CTEM) | SurfaceMatrix |
+|---|---|
+| **Discover** | Subdomains, IPs, ASNs, certs, ports, services, web/API fingerprints, shadow assets — via a curated engine stack |
+| **Scope** | Group assets by ownership, business criticality, environment; confirm what's really yours |
+| **Prioritize** | Fuse exposure + exploitability + threat intel + **attack paths** + business context → a short, ranked "fix this first" list |
+| **Validate** | Lightweight exploitability tagging / PoC confirmation (no C2, no post-exploitation) |
+| **Mobilize** | Remediation tickets, exceptions, risk acceptance, trend reporting — the loop that actually closes |
+
+**The differentiator (our moat):** a **unified exposure graph** (assets → services → exposures → attack paths → owners) plus **agentic triage** that denoises raw scanner output, de-duplicates, attributes ownership, and drafts remediation guidance. The graph compounds in value the longer you run it; the community content (fingerprints, templates, rules) compounds with contributors.
+
+## Engines we orchestrate (not rebuild)
+
+Discovery & scanning lean on the mature open-source ecosystem — e.g. the ProjectDiscovery stack (`subfinder`, `dnsx`, `naabu`, `httpx`, `katana`, `nuclei`), `amass`, and secret/leak detectors. SurfaceMatrix wraps these in a unified data model, scheduling, graph, prioritization and reporting layer.
+
+## Architecture (at a glance)
+
+```
+                ┌─────────────────────────────────────────┐
+                │            SurfaceMatrix (CTEM)           │
+                │  discover → scope → prioritize → validate │
+                │            → mobilize  + agentic triage   │
+                └───────────────────┬─────────────────────┘
+                                    │ built on
+                ┌───────────────────▼─────────────────────┐
+                │            Matrix Runtime                 │
+                │ auth · RBAC · storage · scheduling ·      │
+                │ audit · open API · plugin SDK · agent RT  │
+                └───────────────────────────────────────────┘
+   (optional, later) ─── MatrixFabric: federate multiple MatrixSec products
+```
+
+SurfaceMatrix runs fully standalone. When you later adopt other MatrixSec Labs products, the optional **MatrixFabric** layer federates identity, graph and workflow across them — but it is never a required dependency.
+
+## Status
+
+🚧 **Pre-alpha / building in public.** The near-term milestone is a usable MVP: one command → asset inventory + business-context-ranked exposures + actionable remediation. Follow along and early feedback is welcome.
+
+## Quick start
+
+```bash
+# Coming with the MVP. Target developer experience:
+docker compose up            # bring up SurfaceMatrix + Matrix Runtime
+surfacematrix scan example.com   # discover → graph → prioritized exposures
+# → open the console for the ranked "fix first" list and remediation tickets
+```
+
+## License
+
+Server-side core: **AGPL-3.0** (proposed) · SDK / connectors / client libraries: **Apache-2.0** (proposed).
+This keeps the platform truly open and self-hostable while protecting it from being repackaged as a competing closed SaaS. License is being finalized — see the governance pack.
+
+## Responsible use
+
+SurfaceMatrix performs active reconnaissance and scanning. **Only scan assets you own or are explicitly authorized to test.** You are responsible for complying with all applicable laws and authorizations. See `SECURITY.md` and the responsible-use policy (in the governance pack).
+
+## The bigger picture
+
+SurfaceMatrix is the entry point to **MatrixSec Labs** — an open, modular, self-hostable security product family connected by a unified security graph (exposure → detection → response → governance). We're launching one strong product first; the family grows as each piece earns its place.
+
+---
+
+<p align="center"><sub>MatrixSec Labs · Discover · Defend · Validate · Respond · Govern</sub></p>
