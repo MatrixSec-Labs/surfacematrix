@@ -79,8 +79,8 @@ surfacematrix scan example.com   # discover → graph → prioritized exposures
 
 ## License
 
-Server-side core: **AGPL-3.0** (proposed) · SDK / connectors / client libraries: **Apache-2.0** (proposed).
-This keeps the platform truly open and self-hostable while protecting it from being repackaged as a competing closed SaaS. License is being finalized — see the governance pack.
+Server-side core: **AGPL-3.0** · SDK / connectors / client libraries: **Apache-2.0**.
+This keeps the platform truly open and self-hostable while protecting it from being repackaged as a competing closed SaaS.
 
 ## Responsible use
 
