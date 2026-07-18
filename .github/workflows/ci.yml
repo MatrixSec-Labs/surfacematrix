@@ -1,32 +1,40 @@
 name: CI
+
 on:
   pull_request:
   push:
     branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Detect Go
-        id: d
-        run: |
-          if [ -f go.mod ] || git ls-files '*.go' | grep -q .; then
-            echo "go=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "go=false" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/setup-go@v5
-        if: steps.d.outputs.go == 'true'
         with:
-          go-version: '1.23'
-      - name: Build / vet / test
-        if: steps.d.outputs.go == 'true'
-        run: |
-          go build ./...
-          go vet ./...
-          go test ./...
-      - name: Scaffold only
-        if: steps.d.outputs.go != 'true'
-        run: echo "No Go code yet — CI green."
+          go-version-file: go.mod
+          cache: true
+      - name: Download dependencies
+        run: go mod download
+      - name: Build
+        run: go build ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.64.8
+          args: --timeout=5m
