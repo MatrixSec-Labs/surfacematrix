@@ -79,8 +79,9 @@ surfacematrix scan example.com   # discover → graph → prioritized exposures
 
 ## License
 
-Server-side core: **AGPL-3.0** · SDK / connectors / client libraries: **Apache-2.0**.
-This keeps the platform truly open and self-hostable while protecting it from being repackaged as a competing closed SaaS.
+Core: **Apache-2.0** · SDK / connectors / client libraries: **Apache-2.0**.
+Enterprise Edition (EE) add-ons are **source-available** under a separate license (see the governance pack).
+Core security capabilities — discovery, exposure graph, prioritization, validation and the remediation loop — are always Apache-2.0 and never gated behind the EE wall. The permissive core keeps the platform truly open and self-hostable; the source-available EE funds sustained development without closing the source.
 
 ## Responsible use
 
