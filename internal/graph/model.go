@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package graph
+
+// RelType identifies the relationship between two assets.
+type RelType string
+
+const (
+	RelTypeSubdomainOf   RelType = "subdomain_of"
+	RelTypeResolvesTo    RelType = "resolves_to"
+	RelTypeBelongsToASN  RelType = "belongs_to_asn"
+	RelTypePresentsCert  RelType = "presents_cert"
+	RelTypeHosts         RelType = "hosts"
+	RelTypeRunsService   RelType = "runs_service"
+	RelTypeExposes       RelType = "exposes"
+	RelTypeReachableFrom RelType = "reachable_from"
+	RelTypeOwnedBy       RelType = "owned_by"
+)
+
+// IsValid reports whether the relationship type is part of the data-model contract.
+func (relType RelType) IsValid() bool {
+	switch relType {
+	case RelTypeSubdomainOf,
+		RelTypeResolvesTo,
+		RelTypeBelongsToASN,
+		RelTypePresentsCert,
+		RelTypeHosts,
+		RelTypeRunsService,
+		RelTypeExposes,
+		RelTypeReachableFrom,
+		RelTypeOwnedBy:
+		return true
+	default:
+		return false
+	}
+}
+
+// FindingKind classifies a finding produced by a discovery engine.
+type FindingKind string
+
+const (
+	FindingKindExposure      FindingKind = "exposure"
+	FindingKindVulnerability FindingKind = "vulnerability"
+)
+
+// IsValid reports whether the finding kind is supported by the in-memory model.
+func (kind FindingKind) IsValid() bool {
+	switch kind {
+	case FindingKindExposure, FindingKindVulnerability:
+		return true
+	default:
+		return false
+	}
+}
+
+// Asset is an asset in the unified exposure graph.
+type Asset struct {
+	Value string
+}
+
+// Service is a network service exposed by an asset. Port zero means that no
+// port was reported by the producing engine.
+type Service struct {
+	AssetValue string
+	Protocol   string
+	Port       uint16
+}
+
+// Finding is an exposure or vulnerability associated with an asset. Port zero
+// means that no port was reported by the producing engine.
+type Finding struct {
+	AssetValue string
+	Kind       FindingKind
+	Template   string
+	CVE        string
+	Port       uint16
+}
+
+// AssetRelationship is a directed edge between two assets.
+type AssetRelationship struct {
+	SourceAssetValue string
+	TargetAssetValue string
+	RelType          RelType
+}
