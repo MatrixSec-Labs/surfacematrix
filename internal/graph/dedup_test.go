@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package graph
+
+import (
+	"regexp"
+	"testing"
+)
+
+func TestFindingDedupKeyNormalization(t *testing.T) {
+	tests := []struct {
+		name  string
+		left  Finding
+		right Finding
+		equal bool
+	}{
+		{
+			name: "same exposure from different engines",
+			left: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+				Port:       443,
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+				Port:       443,
+			},
+			equal: true,
+		},
+		{
+			name: "asset and identifier casing and whitespace",
+			left: Finding{
+				AssetValue: " API.Example.COM ",
+				Kind:       FindingKindExposure,
+				Template:   " EXPOSED-API ",
+				Port:       443,
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+				Port:       443,
+			},
+			equal: true,
+		},
+		{
+			name: "omitted port equals zero port",
+			left: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+				Port:       0,
+			},
+			equal: true,
+		},
+		{
+			name: "omitted identifier equals blank identifier",
+			left: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Port:       443,
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   " ",
+				CVE:        " ",
+				Port:       443,
+			},
+			equal: true,
+		},
+		{
+			name: "reported port differs from omitted port",
+			left: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+				Port:       443,
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindExposure,
+				Template:   "exposed-api",
+			},
+			equal: false,
+		},
+		{
+			name: "CVE takes precedence over engine template",
+			left: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindVulnerability,
+				Template:   "engine-one-template",
+				CVE:        "CVE-2026-1234",
+				Port:       443,
+			},
+			right: Finding{
+				AssetValue: "api.example.com",
+				Kind:       FindingKindVulnerability,
+				Template:   "engine-two-template",
+				CVE:        " cve-2026-1234 ",
+				Port:       443,
+			},
+			equal: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			leftKey := test.left.DedupKey()
+			rightKey := test.right.DedupKey()
+			if got := leftKey == rightKey; got != test.equal {
+				t.Fatalf("key equality = %t, want %t\nleft:  %s\nright: %s", got, test.equal, leftKey, rightKey)
+			}
+		})
+	}
+}
+
+func TestFindingDedupKeyDistinguishesFindings(t *testing.T) {
+	base := Finding{
+		AssetValue: "api.example.com",
+		Kind:       FindingKindVulnerability,
+		CVE:        "CVE-2026-1234",
+		Port:       443,
+	}
+	findings := []struct {
+		name    string
+		finding Finding
+	}{
+		{name: "base", finding: base},
+		{name: "different asset", finding: Finding{AssetValue: "admin.example.com", Kind: base.Kind, CVE: base.CVE, Port: base.Port}},
+		{name: "different kind", finding: Finding{AssetValue: base.AssetValue, Kind: FindingKindExposure, CVE: base.CVE, Port: base.Port}},
+		{name: "different CVE", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, CVE: "CVE-2026-5678", Port: base.Port}},
+		{name: "different port", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, CVE: base.CVE, Port: 8443}},
+		{name: "different template-only finding", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, Template: "engine-template", Port: base.Port}},
+	}
+
+	keys := make(map[string]string, len(findings))
+	for _, fixture := range findings {
+		key := fixture.finding.DedupKey()
+		if previous, exists := keys[key]; exists {
+			t.Fatalf("%q and %q unexpectedly share key %s", previous, fixture.name, key)
+		}
+		keys[key] = fixture.name
+	}
+}
+
+func TestFindingDedupKeyFormatAndStability(t *testing.T) {
+	finding := Finding{
+		AssetValue: "api.example.com",
+		Kind:       FindingKindExposure,
+		Template:   "exposed-api",
+		Port:       443,
+	}
+	const want = "263410e0645470d9d5f1f14bbd0153ec7bea98d30864ae98b5dd8a946dd6278b"
+
+	first := finding.DedupKey()
+	second := finding.DedupKey()
+	if first != second {
+		t.Fatalf("DedupKey is not stable: first %q, second %q", first, second)
+	}
+	if first != want {
+		t.Fatalf("DedupKey = %q, want %q", first, want)
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
+		t.Fatalf("DedupKey %q is not a lowercase SHA-256 hex string", first)
+	}
+}
