@@ -173,3 +173,26 @@ func TestFindingDedupKeyFormatAndStability(t *testing.T) {
 		t.Fatalf("DedupKey %q is not a lowercase SHA-256 hex string", first)
 	}
 }
+
+func TestFindingDedupKeyIgnoresOptionalEngineMetadata(t *testing.T) {
+	base := Finding{
+		AssetValue: "api.example.com",
+		Kind:       FindingKindCVE,
+		Template:   "cve-template",
+		CVE:        "CVE-2026-1234",
+		Port:       443,
+	}
+	enriched := base
+	enriched.Title = "Human-readable title"
+	enriched.Severity = "high"
+	enriched.SourceEngine = "nuclei"
+	enriched.MatchedAt = "https://api.example.com/check"
+
+	if base.DedupKey() != enriched.DedupKey() {
+		t.Fatalf(
+			"optional metadata changed DedupKey: base %q, enriched %q",
+			base.DedupKey(),
+			enriched.DedupKey(),
+		)
+	}
+}
