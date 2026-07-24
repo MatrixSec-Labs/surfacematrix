@@ -87,11 +87,15 @@ type Service struct {
 // Finding is an exposure or vulnerability associated with an asset. Port zero
 // means that no port was reported by the producing engine.
 type Finding struct {
-	AssetValue string
-	Kind       FindingKind
-	Template   string
-	CVE        string
-	Port       uint16
+	AssetValue   string
+	Kind         FindingKind
+	Template     string
+	CVE          string
+	Port         uint16
+	Title        string // human-readable finding title (contract: title)
+	Severity     string // raw engine severity, e.g. "high" (contract: severity_raw)
+	SourceEngine string // producing engine, e.g. "nuclei" (contract: source_engine)
+	MatchedAt    string // where the finding matched (url/host:port), evidence locus
 }
 
 // AssetRelationship is a directed edge between two assets.
