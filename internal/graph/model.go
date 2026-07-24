@@ -35,18 +35,35 @@ func (relType RelType) IsValid() bool {
 	}
 }
 
-// FindingKind classifies a finding produced by a discovery engine.
+// FindingKind classifies a finding produced by a discovery engine. The values
+// mirror the data-model contract's Finding.kind enum (contracts.md §1) so the
+// in-memory kind maps to /v1/data findings as an identity in M3 and feeds the
+// contract-defined dedup_key directly.
 type FindingKind string
 
 const (
-	FindingKindExposure      FindingKind = "exposure"
-	FindingKindVulnerability FindingKind = "vulnerability"
+	FindingKindCVE            FindingKind = "cve"
+	FindingKindMisconfig      FindingKind = "misconfig"
+	FindingKindWeakCred       FindingKind = "weak_cred"
+	FindingKindExposedService FindingKind = "exposed_service"
+	FindingKindLeakedSecret   FindingKind = "leaked_secret"
+	FindingKindDeprecatedTLS  FindingKind = "deprecated_tls"
+	FindingKindTakeover       FindingKind = "takeover"
+	FindingKindInfo           FindingKind = "info"
 )
 
-// IsValid reports whether the finding kind is supported by the in-memory model.
+// IsValid reports whether the finding kind is one of the data-model contract's
+// Finding.kind enum values.
 func (kind FindingKind) IsValid() bool {
 	switch kind {
-	case FindingKindExposure, FindingKindVulnerability:
+	case FindingKindCVE,
+		FindingKindMisconfig,
+		FindingKindWeakCred,
+		FindingKindExposedService,
+		FindingKindLeakedSecret,
+		FindingKindDeprecatedTLS,
+		FindingKindTakeover,
+		FindingKindInfo:
 		return true
 	default:
 		return false

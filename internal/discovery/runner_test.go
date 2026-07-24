@@ -56,7 +56,7 @@ func (engine fixtureEngine) Run(
 		}},
 		Findings: []graph.Finding{{
 			AssetValue: assetValue,
-			Kind:       graph.FindingKindExposure,
+			Kind:       graph.FindingKindExposedService,
 			Template:   "fixture-exposure",
 			Port:       443,
 		}},
