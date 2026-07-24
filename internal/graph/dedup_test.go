@@ -18,13 +18,13 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "same exposure from different engines",
 			left: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 				Port:       443,
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 				Port:       443,
 			},
@@ -34,13 +34,13 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "asset and identifier casing and whitespace",
 			left: Finding{
 				AssetValue: " API.Example.COM ",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   " EXPOSED-API ",
 				Port:       443,
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 				Port:       443,
 			},
@@ -50,12 +50,12 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "omitted port equals zero port",
 			left: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 				Port:       0,
 			},
@@ -65,12 +65,12 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "omitted identifier equals blank identifier",
 			left: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Port:       443,
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   " ",
 				CVE:        " ",
 				Port:       443,
@@ -81,13 +81,13 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "reported port differs from omitted port",
 			left: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 				Port:       443,
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindExposure,
+				Kind:       FindingKindExposedService,
 				Template:   "exposed-api",
 			},
 			equal: false,
@@ -96,14 +96,14 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 			name: "CVE takes precedence over engine template",
 			left: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindVulnerability,
+				Kind:       FindingKindCVE,
 				Template:   "engine-one-template",
 				CVE:        "CVE-2026-1234",
 				Port:       443,
 			},
 			right: Finding{
 				AssetValue: "api.example.com",
-				Kind:       FindingKindVulnerability,
+				Kind:       FindingKindCVE,
 				Template:   "engine-two-template",
 				CVE:        " cve-2026-1234 ",
 				Port:       443,
@@ -126,7 +126,7 @@ func TestFindingDedupKeyNormalization(t *testing.T) {
 func TestFindingDedupKeyDistinguishesFindings(t *testing.T) {
 	base := Finding{
 		AssetValue: "api.example.com",
-		Kind:       FindingKindVulnerability,
+		Kind:       FindingKindCVE,
 		CVE:        "CVE-2026-1234",
 		Port:       443,
 	}
@@ -136,7 +136,7 @@ func TestFindingDedupKeyDistinguishesFindings(t *testing.T) {
 	}{
 		{name: "base", finding: base},
 		{name: "different asset", finding: Finding{AssetValue: "admin.example.com", Kind: base.Kind, CVE: base.CVE, Port: base.Port}},
-		{name: "different kind", finding: Finding{AssetValue: base.AssetValue, Kind: FindingKindExposure, CVE: base.CVE, Port: base.Port}},
+		{name: "different kind", finding: Finding{AssetValue: base.AssetValue, Kind: FindingKindExposedService, CVE: base.CVE, Port: base.Port}},
 		{name: "different CVE", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, CVE: "CVE-2026-5678", Port: base.Port}},
 		{name: "different port", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, CVE: base.CVE, Port: 8443}},
 		{name: "different template-only finding", finding: Finding{AssetValue: base.AssetValue, Kind: base.Kind, Template: "engine-template", Port: base.Port}},
@@ -155,11 +155,11 @@ func TestFindingDedupKeyDistinguishesFindings(t *testing.T) {
 func TestFindingDedupKeyFormatAndStability(t *testing.T) {
 	finding := Finding{
 		AssetValue: "api.example.com",
-		Kind:       FindingKindExposure,
+		Kind:       FindingKindExposedService,
 		Template:   "exposed-api",
 		Port:       443,
 	}
-	const want = "263410e0645470d9d5f1f14bbd0153ec7bea98d30864ae98b5dd8a946dd6278b"
+	const want = "18afc0fd60c249ed5bc7eb23f179383ea5b9b7b12e6087e675edb6748e4d53e3"
 
 	first := finding.DedupKey()
 	second := finding.DedupKey()

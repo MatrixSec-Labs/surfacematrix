@@ -43,8 +43,14 @@ func TestFindingKindValues(t *testing.T) {
 		kind FindingKind
 		want string
 	}{
-		{name: "exposure", kind: FindingKindExposure, want: "exposure"},
-		{name: "vulnerability", kind: FindingKindVulnerability, want: "vulnerability"},
+		{name: "cve", kind: FindingKindCVE, want: "cve"},
+		{name: "misconfig", kind: FindingKindMisconfig, want: "misconfig"},
+		{name: "weak_cred", kind: FindingKindWeakCred, want: "weak_cred"},
+		{name: "exposed_service", kind: FindingKindExposedService, want: "exposed_service"},
+		{name: "leaked_secret", kind: FindingKindLeakedSecret, want: "leaked_secret"},
+		{name: "deprecated_tls", kind: FindingKindDeprecatedTLS, want: "deprecated_tls"},
+		{name: "takeover", kind: FindingKindTakeover, want: "takeover"},
+		{name: "info", kind: FindingKindInfo, want: "info"},
 	}
 
 	for _, test := range tests {
@@ -68,7 +74,7 @@ func TestDomainModelConstruction(t *testing.T) {
 	service := Service{AssetValue: asset.Value, Protocol: "tcp", Port: 443}
 	finding := Finding{
 		AssetValue: asset.Value,
-		Kind:       FindingKindExposure,
+		Kind:       FindingKindExposedService,
 		Template:   "exposed-api",
 		Port:       service.Port,
 	}
