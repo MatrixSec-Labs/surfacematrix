@@ -64,6 +64,7 @@ type Service struct {
 	AssetValue string
 	Protocol   string
 	Port       uint16
+	HTTP       *HTTPInfo // optional; populated by the httpx engine, nil otherwise
 }
 
 // Finding is an exposure or vulnerability associated with an asset. Port zero
