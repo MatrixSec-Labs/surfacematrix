@@ -23,6 +23,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/subfinder"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 )
@@ -98,6 +99,9 @@ type Options struct {
 	// Weights overrides the ranking weights; the zero value uses the
 	// defaults.
 	Weights prioritize.Weights
+	// Baseline is the previous scan's lifecycle. A nil baseline leaves every
+	// finding's lifecycle state unknown rather than calling it new.
+	Baseline *lifecycle.Baseline
 }
 
 // Pipeline executes the scan golden path.
@@ -109,6 +113,7 @@ type Pipeline struct {
 	now        func() time.Time
 	feeds      *feeds.Feeds
 	ranker     *prioritize.Engine
+	baseline   *lifecycle.Baseline
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -144,6 +149,7 @@ func New(options Options) *Pipeline {
 			Feeds:   options.Feeds,
 			Weights: options.Weights,
 		}),
+		baseline: options.Baseline,
 	}
 }
 
@@ -352,11 +358,26 @@ func (pipeline *Pipeline) finish(result Result, unified *graph.Graph) Result {
 	for _, accepted := range result.Targets.Accepted {
 		requested = append(requested, accepted.Value)
 	}
-	result.Findings = pipeline.ranker.Rank(prioritize.Input{
+	scored := pipeline.ranker.Rank(prioritize.Input{
 		Findings:        unified.FindingRecords(),
 		Services:        result.Services,
 		RequestedAssets: requested,
 	})
+
+	// The lifecycle is computed against the scan's own start time, so a
+	// rerun of the same fixtures produces identical timestamps.
+	changes := lifecycle.Diff(pipeline.baseline, lifecycleRecords(scored), result.StartedAt)
+	result.Findings = make([]ScannedFinding, 0, len(scored))
+	for index, finding := range scored {
+		result.Findings = append(result.Findings, ScannedFinding{
+			Record:      finding.Record,
+			Risk:        finding.Risk,
+			Explanation: finding.Explanation,
+			Lifecycle:   changes.Current[index],
+		})
+	}
+	result.Fixed = changes.Fixed
+	result.Changes = changes.Summary
 	result.RankingNotes = pipeline.feeds.Notes()
 	result.FinishedAt = pipeline.now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
@@ -449,6 +470,29 @@ func absorbHTTPX(pipeline *Pipeline, result *Result, state *runState, output dis
 
 func absorbNuclei(*Pipeline, *Result, *runState, discovery.Output) {
 	// Exposure detection is the last stage; nothing consumes its output.
+}
+
+// lifecycleRecords projects ranked findings onto the identity and display
+// detail the lifecycle needs, so a fixed exposure stays describable after it
+// has vanished from the scan.
+func lifecycleRecords(scored []prioritize.ScoredFinding) []lifecycle.Record {
+	records := make([]lifecycle.Record, 0, len(scored))
+	for _, finding := range scored {
+		records = append(records, lifecycle.Record{
+			DedupKey:   finding.Record.DedupKey,
+			AssetValue: finding.Record.Finding.AssetValue,
+			Kind:       string(finding.Record.Finding.Kind),
+			Title:      finding.Record.Finding.Title,
+			Severity:   finding.Record.Finding.Severity,
+			Template:   finding.Record.Finding.Template,
+			CVE:        finding.Record.Finding.CVE,
+			Port:       finding.Record.Finding.Port,
+			Tier:       finding.Risk.Tier.String(),
+			Score:      finding.Risk.Score,
+		})
+	}
+
+	return records
 }
 
 // mergeOutput folds one stage's output into the unified graph, attributing

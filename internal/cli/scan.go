@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 )
@@ -65,9 +66,10 @@ type scanRunner interface {
 }
 
 type scanOptions struct {
-	jsonOutput  bool
-	excludeFile string
-	feeds       feedsOptions
+	jsonOutput   bool
+	excludeFile  string
+	baselineFile string
+	feeds        feedsOptions
 }
 
 func newScanCommand(deps dependencies) *cobra.Command {
@@ -89,11 +91,15 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"Only scan assets you own or are explicitly authorized to test. " +
 			"Targets in the --exclude file are never handed to an engine, " +
 			"including targets discovered mid-scan.\n\n" +
+			"Pass --baseline with a previous scan's --json output to report what " +
+			"is new, what came back after being fixed, and what is gone.\n\n" +
 			"Exit codes: 0 completed (possibly degraded), 1 invalid input, " +
 			"2 scan aborted or no engine available.",
 		Example: "  surfacematrix scan example.com\n" +
 			"  surfacematrix scan example.com --json\n" +
-			"  surfacematrix scan example.com --exclude exclusions.txt",
+			"  surfacematrix scan example.com --exclude exclusions.txt\n" +
+			"  surfacematrix scan example.com --json > scan.json\n" +
+			"  surfacematrix scan example.com --baseline scan.json",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			return runScan(command, deps, args[0], options)
@@ -106,6 +112,12 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"exclude",
 		"",
 		"Path to a file of targets that must never be scanned (one per line)",
+	)
+	command.Flags().StringVar(
+		&options.baselineFile,
+		"baseline",
+		"",
+		"Path to a previous scan's --json output, to report what changed since it",
 	)
 	addFeedFileFlags(command, &options.feeds)
 
@@ -134,9 +146,15 @@ func runScan(
 		return &ExitError{Code: ExitUsage, Err: err}
 	}
 
+	baseline, err := loadBaseline(options.baselineFile)
+	if err != nil {
+		return &ExitError{Code: ExitUsage, Err: err}
+	}
+
 	pipeline := deps.newPipeline(scan.Options{
 		Exclusions: exclusions,
 		Feeds:      exploitability,
+		Baseline:   baseline,
 	})
 	result, runErr := pipeline.Run(command.Context(), []string{rawTarget})
 
@@ -165,6 +183,30 @@ func writeResult(writer io.Writer, result scan.Result, jsonOutput bool) error {
 	}
 
 	return scan.WriteTable(writer, result)
+}
+
+// loadBaseline reads a previous scan document. Like the exclusion file, a
+// baseline the operator named must work: silently scanning without it would
+// report every exposure as if it had never been seen before.
+func loadBaseline(path string) (*lifecycle.Baseline, error) {
+	if path == "" {
+		return nil, nil
+	}
+
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open baseline %q: %w", path, err)
+	}
+	defer func() {
+		_ = file.Close()
+	}()
+
+	baseline, err := scan.LoadBaseline(file)
+	if err != nil {
+		return nil, fmt.Errorf("read baseline %q: %w", path, err)
+	}
+
+	return baseline, nil
 }
 
 // loadExclusions reads the exclusion list. An unreadable or malformed list is

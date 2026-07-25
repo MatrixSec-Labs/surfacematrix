@@ -10,13 +10,20 @@ import (
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 // SchemaVersion identifies the layout of the JSON scan document. It is bumped
 // whenever a consumer-visible field changes, so exports stay readable by the
 // M3 store and by external tooling.
-const SchemaVersion = "0.1"
+//
+// 0.2 adds merge provenance, ranking and the rescan lifecycle. LoadBaseline
+// still reads a 0.1 document: it simply has no lifecycle to carry forward.
+const SchemaVersion = "0.2"
+
+// SchemaVersionBaseline is the oldest document LoadBaseline accepts.
+const SchemaVersionBaseline = "0.1"
 
 type jsonDocument struct {
 	SchemaVersion string             `json:"schema_version"`
@@ -25,9 +32,50 @@ type jsonDocument struct {
 	Assets        []jsonAsset        `json:"assets"`
 	Services      []jsonService      `json:"services"`
 	Findings      []jsonFinding      `json:"findings"`
+	Fixed         []jsonFixed        `json:"fixed"`
 	Relationships []jsonRelationship `json:"relationships"`
 	Stages        []jsonStage        `json:"stages"`
+	Changes       jsonChanges        `json:"changes"`
 	Summary       jsonSummary        `json:"summary"`
+}
+
+// jsonFixed is an exposure the baseline knew and this scan did not find. It
+// keeps the detail from the last scan that saw it, so it stays readable after
+// it is gone.
+type jsonFixed struct {
+	DedupKey    string        `json:"dedup_key"`
+	AssetValue  string        `json:"asset_value"`
+	Kind        string        `json:"kind"`
+	Title       string        `json:"title"`
+	SeverityRaw string        `json:"severity_raw"`
+	Template    string        `json:"template"`
+	CVE         string        `json:"cve"`
+	Port        uint16        `json:"port"`
+	Tier        string        `json:"tier"`
+	Score       float64       `json:"score"`
+	Lifecycle   jsonLifecycle `json:"lifecycle"`
+}
+
+// jsonChanges is what moved since the baseline. HasBaseline distinguishes
+// "nothing changed" from "nothing to compare against".
+type jsonChanges struct {
+	HasBaseline bool   `json:"has_baseline"`
+	BaselineAt  string `json:"baseline_at"`
+	New         int    `json:"new"`
+	Open        int    `json:"open"`
+	Regression  int    `json:"regression"`
+	Fixed       int    `json:"fixed"`
+	StillFixed  int    `json:"still_fixed"`
+}
+
+// jsonLifecycle is where one exposure sits across rescans.
+type jsonLifecycle struct {
+	State       string `json:"state"`
+	FirstSeen   string `json:"first_seen"`
+	LastSeen    string `json:"last_seen"`
+	FixedAt     string `json:"fixed_at"`
+	TimesSeen   int    `json:"times_seen"`
+	Regressions int    `json:"regressions"`
 }
 
 type jsonScan struct {
@@ -108,6 +156,9 @@ type jsonFinding struct {
 	Sources      []string `json:"sources"`
 	Occurrences  int      `json:"occurrences"`
 	Risk         jsonRisk `json:"risk"`
+	// Lifecycle is empty-stated when the scan had no baseline to compare
+	// against.
+	Lifecycle jsonLifecycle `json:"lifecycle"`
 }
 
 // jsonRisk is the explainable ranking of one finding. Factors keep their raw
@@ -217,8 +268,10 @@ func newJSONDocument(result Result) jsonDocument {
 		Assets:        newJSONAssets(result.Assets),
 		Services:      newJSONServices(result.Services),
 		Findings:      newJSONFindings(result.Findings),
+		Fixed:         newJSONFixed(result.Fixed),
 		Relationships: newJSONRelationships(result.Relationships),
 		Stages:        newJSONStages(result.Stages),
+		Changes:       newJSONChanges(result.Changes),
 		// jsonSummary mirrors Summary field for field and adds only the JSON
 		// tags, so the conversion keeps the two in lockstep.
 		Summary: jsonSummary(summary),
@@ -343,7 +396,7 @@ func newJSONTLS(info *graph.TLSInfo) *jsonTLS {
 	}
 }
 
-func newJSONFindings(findings []prioritize.ScoredFinding) []jsonFinding {
+func newJSONFindings(findings []ScannedFinding) []jsonFinding {
 	converted := make([]jsonFinding, 0, len(findings))
 	for _, scored := range findings {
 		record := scored.Record
@@ -361,6 +414,7 @@ func newJSONFindings(findings []prioritize.ScoredFinding) []jsonFinding {
 			Sources:      nonNilStrings(record.Sources),
 			Occurrences:  record.Occurrences,
 			Risk:         newJSONRisk(scored.Risk, scored.Explanation),
+			Lifecycle:    newJSONLifecycle(scored.Lifecycle),
 		})
 	}
 
@@ -400,6 +454,162 @@ func newJSONRisk(risk prioritize.RiskScore, explanation prioritize.Explanation) 
 	}
 
 	return converted
+}
+
+func newJSONLifecycle(entry lifecycle.Entry) jsonLifecycle {
+	return jsonLifecycle{
+		State:       string(entry.State),
+		FirstSeen:   formatTime(entry.FirstSeen),
+		LastSeen:    formatTime(entry.LastSeen),
+		FixedAt:     formatTime(entry.FixedAt),
+		TimesSeen:   entry.TimesSeen,
+		Regressions: entry.Regressions,
+	}
+}
+
+func newJSONFixed(entries []lifecycle.Entry) []jsonFixed {
+	converted := make([]jsonFixed, 0, len(entries))
+	for _, entry := range entries {
+		converted = append(converted, jsonFixed{
+			DedupKey:    entry.Record.DedupKey,
+			AssetValue:  entry.Record.AssetValue,
+			Kind:        entry.Record.Kind,
+			Title:       entry.Record.Title,
+			SeverityRaw: entry.Record.Severity,
+			Template:    entry.Record.Template,
+			CVE:         entry.Record.CVE,
+			Port:        entry.Record.Port,
+			Tier:        entry.Record.Tier,
+			Score:       entry.Record.Score,
+			Lifecycle:   newJSONLifecycle(entry),
+		})
+	}
+
+	return converted
+}
+
+func newJSONChanges(summary lifecycle.Summary) jsonChanges {
+	return jsonChanges{
+		HasBaseline: summary.HasBaseline,
+		BaselineAt:  formatTime(summary.BaselineAt),
+		New:         summary.New,
+		Open:        summary.Open,
+		Regression:  summary.Regression,
+		Fixed:       summary.Fixed,
+		StillFixed:  summary.StillFixed,
+	}
+}
+
+// LoadBaseline reads a previous scan document and returns the lifecycle to
+// compare the next scan against.
+//
+// A 0.1 document predates the lifecycle and is accepted: its findings are
+// carried forward as open, which is exactly what they were. Exposures the
+// previous scan recorded as fixed are carried too — forgetting them would
+// turn every regression into a fresh "new" finding.
+func LoadBaseline(reader io.Reader) (*lifecycle.Baseline, error) {
+	var document jsonDocument
+	if err := json.NewDecoder(reader).Decode(&document); err != nil {
+		return nil, fmt.Errorf("read baseline scan document: %w", err)
+	}
+
+	switch document.SchemaVersion {
+	case SchemaVersion, SchemaVersionBaseline:
+	case "":
+		return nil, fmt.Errorf(
+			"baseline is not a SurfaceMatrix scan document: no schema_version",
+		)
+	default:
+		return nil, fmt.Errorf(
+			"baseline schema_version %q is not readable by this build (supports %q and %q)",
+			document.SchemaVersion,
+			SchemaVersionBaseline,
+			SchemaVersion,
+		)
+	}
+
+	scannedAt := parseTime(document.Scan.StartedAt)
+	baseline := &lifecycle.Baseline{
+		ScannedAt: scannedAt,
+		Entries:   make(map[string]lifecycle.Entry, len(document.Findings)+len(document.Fixed)),
+	}
+
+	for _, finding := range document.Findings {
+		if finding.DedupKey == "" {
+			continue
+		}
+
+		entry := baselineEntry(lifecycle.Record{
+			DedupKey:   finding.DedupKey,
+			AssetValue: finding.AssetValue,
+			Kind:       finding.Kind,
+			Title:      finding.Title,
+			Severity:   finding.SeverityRaw,
+			Template:   finding.Template,
+			CVE:        finding.CVE,
+			Port:       finding.Port,
+			Tier:       finding.Risk.Tier,
+			Score:      finding.Risk.Score,
+		}, finding.Lifecycle, scannedAt)
+		if entry.State == lifecycle.StateFixed || entry.State == lifecycle.StateUnknown {
+			// A present finding is not fixed, whatever the document says.
+			entry.State = lifecycle.StateOpen
+		}
+		baseline.Entries[finding.DedupKey] = entry
+	}
+
+	for _, fixed := range document.Fixed {
+		if fixed.DedupKey == "" {
+			continue
+		}
+
+		entry := baselineEntry(lifecycle.Record{
+			DedupKey:   fixed.DedupKey,
+			AssetValue: fixed.AssetValue,
+			Kind:       fixed.Kind,
+			Title:      fixed.Title,
+			Severity:   fixed.SeverityRaw,
+			Template:   fixed.Template,
+			CVE:        fixed.CVE,
+			Port:       fixed.Port,
+			Tier:       fixed.Tier,
+			Score:      fixed.Score,
+		}, fixed.Lifecycle, scannedAt)
+		entry.State = lifecycle.StateFixed
+		if entry.FixedAt.IsZero() {
+			entry.FixedAt = scannedAt
+		}
+		baseline.Entries[fixed.DedupKey] = entry
+	}
+
+	return baseline, nil
+}
+
+func baselineEntry(
+	record lifecycle.Record,
+	state jsonLifecycle,
+	scannedAt time.Time,
+) lifecycle.Entry {
+	entry := lifecycle.Entry{
+		Record:      record,
+		State:       lifecycle.State(state.State),
+		FirstSeen:   parseTime(state.FirstSeen),
+		LastSeen:    parseTime(state.LastSeen),
+		FixedAt:     parseTime(state.FixedAt),
+		TimesSeen:   state.TimesSeen,
+		Regressions: state.Regressions,
+	}
+	if entry.FirstSeen.IsZero() {
+		entry.FirstSeen = scannedAt
+	}
+	if entry.LastSeen.IsZero() {
+		entry.LastSeen = scannedAt
+	}
+	if entry.TimesSeen <= 0 {
+		entry.TimesSeen = 1
+	}
+
+	return entry
 }
 
 func newJSONExplanation(explanation prioritize.Explanation) jsonExplanation {
@@ -456,6 +666,21 @@ func newJSONStages(stages []StageReport) []jsonStage {
 	}
 
 	return converted
+}
+
+// parseTime reads a timestamp written by formatTime, returning the zero time
+// for anything unreadable so a hand-edited baseline degrades instead of
+// failing the scan.
+func parseTime(value string) time.Time {
+	if value == "" {
+		return time.Time{}
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}
+	}
+
+	return parsed.UTC()
 }
 
 func formatTime(value time.Time) string {
