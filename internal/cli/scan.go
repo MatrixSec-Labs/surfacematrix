@@ -151,10 +151,18 @@ func runScan(
 		return &ExitError{Code: ExitUsage, Err: err}
 	}
 
+	// The pipeline only ever reads history from the store, so a baseline
+	// document is loaded by seeding the backend with it. With a persistent
+	// backend the history is already there and no file is needed.
+	backend := deps.newStore()
+	if err := scan.SeedStore(command.Context(), backend, baseline); err != nil {
+		return &ExitError{Code: ExitUsage, Err: fmt.Errorf("load baseline into the store: %w", err)}
+	}
+
 	pipeline := deps.newPipeline(scan.Options{
 		Exclusions: exclusions,
 		Feeds:      exploitability,
-		Baseline:   baseline,
+		Store:      backend,
 	})
 	result, runErr := pipeline.Run(command.Context(), []string{rawTarget})
 
@@ -165,8 +173,13 @@ func runScan(
 	switch {
 	case errors.Is(runErr, scan.ErrNoTargets):
 		return &ExitError{Code: ExitUsage, Err: runErr}
-	case runErr != nil:
+	case runErr != nil && errors.Is(runErr, context.Canceled),
+		runErr != nil && errors.Is(runErr, context.DeadlineExceeded):
 		return &ExitError{Code: ExitAborted, Err: fmt.Errorf("scan aborted: %w", runErr)}
+	case runErr != nil:
+		// The scan itself produced results; only storing them failed, and the
+		// results were printed above.
+		return &ExitError{Code: ExitAborted, Err: fmt.Errorf("scan could not be stored: %w", runErr)}
 	case !result.ProducedResults():
 		return &ExitError{Code: ExitAborted, Err: errors.New(
 			"no discovery engine ran: install at least one engine binary " +

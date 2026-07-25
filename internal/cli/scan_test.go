@@ -17,6 +17,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 )
 
 // fakePipeline records what the command asked for and replays a canned result,
@@ -25,6 +26,7 @@ type fakePipeline struct {
 	result  scan.Result
 	err     error
 	options scan.Options
+	backend store.Store
 	targets []string
 	calls   int
 }
@@ -45,6 +47,13 @@ func (pipeline *fakePipeline) dependencies() dependencies {
 			pipeline.options = options
 
 			return pipeline
+		},
+		newStore: func() store.Store {
+			if pipeline.backend == nil {
+				pipeline.backend = store.NewMemory(store.MemoryConfig{})
+			}
+
+			return pipeline.backend
 		},
 	}
 }
@@ -256,12 +265,20 @@ func TestScanLoadsBaseline(t *testing.T) {
 		t.Fatalf("execute rescan: %v", err)
 	}
 
-	if pipeline.options.Baseline == nil {
-		t.Fatal("no baseline was passed to the pipeline")
+	// The baseline document is applied by seeding the store the pipeline was
+	// given, not by handing the pipeline a file.
+	if pipeline.options.Store == nil {
+		t.Fatal("no store was passed to the pipeline")
 	}
-	if len(pipeline.options.Baseline.Entries) != 1 {
-		t.Errorf("baseline entries = %d, want the previous finding carried over",
-			len(pipeline.options.Baseline.Entries))
+	page, err := pipeline.options.Store.ListFindings(
+		context.Background(),
+		store.FindingFilter{},
+	)
+	if err != nil {
+		t.Fatalf("list stored findings: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Errorf("stored findings = %d, want the previous finding seeded", len(page.Items))
 	}
 }
 

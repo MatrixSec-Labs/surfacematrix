@@ -26,6 +26,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 )
 
 // ErrNoTargets reports that nothing scannable remains after target validation
@@ -99,9 +100,9 @@ type Options struct {
 	// Weights overrides the ranking weights; the zero value uses the
 	// defaults.
 	Weights prioritize.Weights
-	// Baseline is the previous scan's lifecycle. A nil baseline leaves every
-	// finding's lifecycle state unknown rather than calling it new.
-	Baseline *lifecycle.Baseline
+	// Store is the persistence backend. A nil store selects a fresh
+	// in-memory one, which keeps a single scan working with no setup.
+	Store store.Store
 }
 
 // Pipeline executes the scan golden path.
@@ -113,7 +114,7 @@ type Pipeline struct {
 	now        func() time.Time
 	feeds      *feeds.Feeds
 	ranker     *prioritize.Engine
-	baseline   *lifecycle.Baseline
+	store      store.Store
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -138,6 +139,11 @@ func New(options Options) *Pipeline {
 		now = time.Now
 	}
 
+	backend := options.Store
+	if backend == nil {
+		backend = store.NewMemory(store.MemoryConfig{Now: now})
+	}
+
 	return &Pipeline{
 		engines:    engines,
 		configs:    options.Configs,
@@ -149,7 +155,7 @@ func New(options Options) *Pipeline {
 			Feeds:   options.Feeds,
 			Weights: options.Weights,
 		}),
-		baseline: options.Baseline,
+		store: backend,
 	}
 }
 
@@ -203,6 +209,14 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	result.Targets.Requested = append([]string(nil), rawTargets...)
 	unified := graph.New()
 
+	// The rescan baseline comes from the store, so a rescan works against
+	// whatever backend is wired in rather than against a file this process
+	// happens to hold.
+	baseline, err := pipeline.baselineFromStore(ctx)
+	if err != nil {
+		return pipeline.finishWithoutStore(result, unified, nil), err
+	}
+
 	valid, invalid := target.ParseTargets(rawTargets)
 	filtered := target.Filter(valid, pipeline.exclusions)
 	result.Targets.Accepted = filtered.Accepted
@@ -210,7 +224,9 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	result.Targets.Invalid = append(invalid, filtered.Invalid...)
 
 	if len(filtered.Accepted) == 0 {
-		return pipeline.finish(result, unified), ErrNoTargets
+		finished, storeErr := pipeline.finish(ctx, result, unified, baseline)
+
+		return finished, errors.Join(ErrNoTargets, storeErr)
 	}
 
 	state := newRunState()
@@ -218,7 +234,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 
 	for _, current := range goldenPath(pipeline.engines) {
 		if err := ctx.Err(); err != nil {
-			return pipeline.finish(result, unified), err
+			return pipeline.finishWithoutStore(result, unified, baseline), err
 		}
 
 		output, report := pipeline.runStage(ctx, current, current.inputs(state))
@@ -230,10 +246,10 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	}
 
 	if err := ctx.Err(); err != nil {
-		return pipeline.finish(result, unified), err
+		return pipeline.finishWithoutStore(result, unified, baseline), err
 	}
 
-	return pipeline.finish(result, unified), nil
+	return pipeline.finish(ctx, result, unified, baseline)
 }
 
 // seed turns the accepted targets into the initial engine inputs and into the
@@ -344,10 +360,33 @@ func (pipeline *Pipeline) runStage(
 	return summary.Output, report
 }
 
-// finish derives the structural edges and reads the merged graph into the
-// result. Deriving here rather than per stage keeps the edges consistent with
-// everything the scan actually collected, including a partial scan.
-func (pipeline *Pipeline) finish(result Result, unified *graph.Graph) Result {
+// finish completes the result and writes it through the store.
+//
+// A store failure does not discard the scan: the result is returned so the
+// operator still sees what was found, with the error alongside it.
+func (pipeline *Pipeline) finish(
+	ctx context.Context,
+	result Result,
+	unified *graph.Graph,
+	baseline *lifecycle.Baseline,
+) (Result, error) {
+	finished := pipeline.finishWithoutStore(result, unified, baseline)
+	if err := pipeline.persist(ctx, &finished); err != nil {
+		return finished, err
+	}
+
+	return finished, nil
+}
+
+// finishWithoutStore derives the structural edges and reads the merged graph
+// into the result. Deriving here rather than per stage keeps the edges
+// consistent with everything the scan actually collected, including a partial
+// one. A canceled scan takes this path: a half-finished scan is not written.
+func (pipeline *Pipeline) finishWithoutStore(
+	result Result,
+	unified *graph.Graph,
+	baseline *lifecycle.Baseline,
+) Result {
 	unified.Derive()
 	result.Assets = unified.AssetRecords()
 	result.Services = unified.ServiceRecords()
@@ -366,7 +405,7 @@ func (pipeline *Pipeline) finish(result Result, unified *graph.Graph) Result {
 
 	// The lifecycle is computed against the scan's own start time, so a
 	// rerun of the same fixtures produces identical timestamps.
-	changes := lifecycle.Diff(pipeline.baseline, lifecycleRecords(scored), result.StartedAt)
+	changes := lifecycle.Diff(baseline, lifecycleRecords(scored), result.StartedAt)
 	result.Findings = make([]ScannedFinding, 0, len(scored))
 	for index, finding := range scored {
 		result.Findings = append(result.Findings, ScannedFinding{
