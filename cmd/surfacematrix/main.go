@@ -11,7 +11,7 @@ import (
 
 func main() {
 	if err := cli.Execute(); err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		_, _ = fmt.Fprintln(os.Stderr, "surfacematrix:", err)
+		os.Exit(cli.ExitCode(err))
 	}
 }

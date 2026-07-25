@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+)
+
+// SchemaVersion identifies the layout of the JSON scan document. It is bumped
+// whenever a consumer-visible field changes, so exports stay readable by the
+// M3 store and by external tooling.
+const SchemaVersion = "0.1"
+
+type jsonDocument struct {
+	SchemaVersion string             `json:"schema_version"`
+	Scan          jsonScan           `json:"scan"`
+	Targets       jsonTargets        `json:"targets"`
+	Assets        []jsonAsset        `json:"assets"`
+	Services      []jsonService      `json:"services"`
+	Findings      []jsonFinding      `json:"findings"`
+	Relationships []jsonRelationship `json:"relationships"`
+	Stages        []jsonStage        `json:"stages"`
+	Summary       jsonSummary        `json:"summary"`
+}
+
+type jsonScan struct {
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+type jsonTargets struct {
+	Requested          []string       `json:"requested"`
+	Accepted           []jsonTarget   `json:"accepted"`
+	Excluded           []jsonExcluded `json:"excluded"`
+	Invalid            []jsonInvalid  `json:"invalid"`
+	ExcludedDiscovered []jsonExcluded `json:"excluded_discovered"`
+	InvalidDiscovered  []jsonInvalid  `json:"invalid_discovered"`
+}
+
+type jsonTarget struct {
+	Raw   string `json:"raw"`
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+type jsonExcluded struct {
+	Target jsonTarget `json:"target"`
+	Reason string     `json:"reason"`
+}
+
+type jsonInvalid struct {
+	Raw   string `json:"raw"`
+	Error string `json:"error"`
+}
+
+type jsonAsset struct {
+	Value string `json:"value"`
+}
+
+type jsonService struct {
+	AssetValue string    `json:"asset_value"`
+	Protocol   string    `json:"protocol"`
+	Port       uint16    `json:"port"`
+	HTTP       *jsonHTTP `json:"http,omitempty"`
+}
+
+type jsonHTTP struct {
+	Scheme       string   `json:"scheme"`
+	URL          string   `json:"url"`
+	StatusCode   int      `json:"status_code"`
+	Title        string   `json:"title"`
+	Webserver    string   `json:"webserver"`
+	Technologies []string `json:"technologies"`
+	TLS          *jsonTLS `json:"tls,omitempty"`
+}
+
+type jsonTLS struct {
+	Issuer    string   `json:"issuer"`
+	Subject   string   `json:"subject"`
+	SubjectAN []string `json:"subject_an"`
+	NotBefore string   `json:"not_before"`
+	NotAfter  string   `json:"not_after"`
+}
+
+type jsonFinding struct {
+	DedupKey     string `json:"dedup_key"`
+	AssetValue   string `json:"asset_value"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	SeverityRaw  string `json:"severity_raw"`
+	SourceEngine string `json:"source_engine"`
+	Template     string `json:"template"`
+	CVE          string `json:"cve"`
+	Port         uint16 `json:"port"`
+	MatchedAt    string `json:"matched_at"`
+}
+
+type jsonRelationship struct {
+	SourceAssetValue string `json:"source_asset_value"`
+	TargetAssetValue string `json:"target_asset_value"`
+	RelType          string `json:"rel_type"`
+}
+
+type jsonStage struct {
+	Stage         string `json:"stage"`
+	Engine        string `json:"engine"`
+	Binary        string `json:"binary"`
+	Status        string `json:"status"`
+	Reason        string `json:"reason"`
+	Inputs        int    `json:"inputs"`
+	Assets        int    `json:"assets"`
+	Services      int    `json:"services"`
+	Findings      int    `json:"findings"`
+	Relationships int    `json:"relationships"`
+	DurationMS    int64  `json:"duration_ms"`
+}
+
+type jsonSummary struct {
+	Assets        int      `json:"assets"`
+	Services      int      `json:"services"`
+	Findings      int      `json:"findings"`
+	Relationships int      `json:"relationships"`
+	StagesOK      int      `json:"stages_ok"`
+	StagesSkipped int      `json:"stages_skipped"`
+	StagesFailed  int      `json:"stages_failed"`
+	Degraded      bool     `json:"degraded"`
+	Notes         []string `json:"notes"`
+}
+
+// WriteJSON renders the result as an indented JSON document terminated by a
+// newline. Collections are always arrays, never null, so consumers can index
+// them without a nil check.
+func WriteJSON(writer io.Writer, result Result) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(newJSONDocument(result)); err != nil {
+		return fmt.Errorf("write scan JSON: %w", err)
+	}
+
+	return nil
+}
+
+func newJSONDocument(result Result) jsonDocument {
+	summary := result.Summary()
+
+	return jsonDocument{
+		SchemaVersion: SchemaVersion,
+		Scan: jsonScan{
+			StartedAt:  formatTime(result.StartedAt),
+			FinishedAt: formatTime(result.FinishedAt),
+			DurationMS: result.Duration.Milliseconds(),
+		},
+		Targets:       newJSONTargets(result.Targets),
+		Assets:        newJSONAssets(result.Assets),
+		Services:      newJSONServices(result.Services),
+		Findings:      newJSONFindings(result.Findings),
+		Relationships: newJSONRelationships(result.Relationships),
+		Stages:        newJSONStages(result.Stages),
+		// jsonSummary mirrors Summary field for field and adds only the JSON
+		// tags, so the conversion keeps the two in lockstep.
+		Summary: jsonSummary(summary),
+	}
+}
+
+func newJSONTargets(report TargetReport) jsonTargets {
+	targets := jsonTargets{
+		Requested:          nonNilStrings(report.Requested),
+		Accepted:           make([]jsonTarget, 0, len(report.Accepted)),
+		Excluded:           make([]jsonExcluded, 0, len(report.Excluded)),
+		Invalid:            make([]jsonInvalid, 0, len(report.Invalid)),
+		ExcludedDiscovered: make([]jsonExcluded, 0, len(report.ExcludedDiscovered)),
+		InvalidDiscovered:  make([]jsonInvalid, 0, len(report.InvalidDiscovered)),
+	}
+
+	for _, accepted := range report.Accepted {
+		targets.Accepted = append(targets.Accepted, jsonTarget{
+			Raw:   accepted.Raw,
+			Kind:  string(accepted.Kind),
+			Value: accepted.Value,
+		})
+	}
+	for _, excluded := range report.Excluded {
+		targets.Excluded = append(targets.Excluded, newJSONExcluded(excluded.Target, excluded.Reason))
+	}
+	for _, invalid := range report.Invalid {
+		targets.Invalid = append(targets.Invalid, newJSONInvalid(invalid.Raw, invalid.Err))
+	}
+	for _, excluded := range report.ExcludedDiscovered {
+		targets.ExcludedDiscovered = append(
+			targets.ExcludedDiscovered,
+			newJSONExcluded(excluded.Target, excluded.Reason),
+		)
+	}
+	for _, invalid := range report.InvalidDiscovered {
+		targets.InvalidDiscovered = append(
+			targets.InvalidDiscovered,
+			newJSONInvalid(invalid.Raw, invalid.Err),
+		)
+	}
+
+	return targets
+}
+
+func newJSONExcluded(blocked target.Target, reason string) jsonExcluded {
+	return jsonExcluded{
+		Target: jsonTarget{
+			Raw:   blocked.Raw,
+			Kind:  string(blocked.Kind),
+			Value: blocked.Value,
+		},
+		Reason: reason,
+	}
+}
+
+func newJSONInvalid(raw string, err error) jsonInvalid {
+	message := ""
+	if err != nil {
+		message = err.Error()
+	}
+
+	return jsonInvalid{Raw: raw, Error: message}
+}
+
+func newJSONAssets(assets []graph.Asset) []jsonAsset {
+	converted := make([]jsonAsset, 0, len(assets))
+	for _, asset := range assets {
+		converted = append(converted, jsonAsset{Value: asset.Value})
+	}
+
+	return converted
+}
+
+func newJSONServices(services []graph.Service) []jsonService {
+	converted := make([]jsonService, 0, len(services))
+	for _, service := range services {
+		converted = append(converted, jsonService{
+			AssetValue: service.AssetValue,
+			Protocol:   service.Protocol,
+			Port:       service.Port,
+			HTTP:       newJSONHTTP(service.HTTP),
+		})
+	}
+
+	return converted
+}
+
+func newJSONHTTP(info *graph.HTTPInfo) *jsonHTTP {
+	if info == nil {
+		return nil
+	}
+
+	return &jsonHTTP{
+		Scheme:       info.Scheme,
+		URL:          info.URL,
+		StatusCode:   info.StatusCode,
+		Title:        info.Title,
+		Webserver:    info.Webserver,
+		Technologies: nonNilStrings(info.Technologies),
+		TLS:          newJSONTLS(info.TLS),
+	}
+}
+
+func newJSONTLS(info *graph.TLSInfo) *jsonTLS {
+	if info == nil {
+		return nil
+	}
+
+	return &jsonTLS{
+		Issuer:    info.Issuer,
+		Subject:   info.Subject,
+		SubjectAN: nonNilStrings(info.SubjectAN),
+		NotBefore: info.NotBefore,
+		NotAfter:  info.NotAfter,
+	}
+}
+
+func newJSONFindings(findings []graph.Finding) []jsonFinding {
+	converted := make([]jsonFinding, 0, len(findings))
+	for _, finding := range findings {
+		converted = append(converted, jsonFinding{
+			DedupKey:     finding.DedupKey(),
+			AssetValue:   finding.AssetValue,
+			Kind:         string(finding.Kind),
+			Title:        finding.Title,
+			SeverityRaw:  finding.Severity,
+			SourceEngine: finding.SourceEngine,
+			Template:     finding.Template,
+			CVE:          finding.CVE,
+			Port:         finding.Port,
+			MatchedAt:    finding.MatchedAt,
+		})
+	}
+
+	return converted
+}
+
+func newJSONRelationships(relationships []graph.AssetRelationship) []jsonRelationship {
+	converted := make([]jsonRelationship, 0, len(relationships))
+	for _, relationship := range relationships {
+		converted = append(converted, jsonRelationship{
+			SourceAssetValue: relationship.SourceAssetValue,
+			TargetAssetValue: relationship.TargetAssetValue,
+			RelType:          string(relationship.RelType),
+		})
+	}
+
+	return converted
+}
+
+func newJSONStages(stages []StageReport) []jsonStage {
+	converted := make([]jsonStage, 0, len(stages))
+	for _, stage := range stages {
+		converted = append(converted, jsonStage{
+			Stage:         stage.Stage,
+			Engine:        stage.Engine,
+			Binary:        stage.Binary,
+			Status:        string(stage.Status),
+			Reason:        stage.Reason,
+			Inputs:        stage.Inputs,
+			Assets:        stage.Assets,
+			Services:      stage.Services,
+			Findings:      stage.Findings,
+			Relationships: stage.Relationships,
+			DurationMS:    stage.Duration.Milliseconds(),
+		})
+	}
+
+	return converted
+}
+
+func formatTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+
+	return values
+}
