@@ -22,8 +22,28 @@ import (
 // isolated store, so subtests cannot see one another's writes.
 type Factory func(t *testing.T) store.Store
 
-// Run executes the data-model v0.1.0 contract suite against a backend.
+// Options records what a backend's transport can and cannot express, so a
+// documented protocol limitation relaxes exactly one assertion instead of
+// weakening the suite for everyone.
+type Options struct {
+	// ReportsEdgeCreation is false for a backend that cannot tell a created
+	// edge from an updated one. The data-model v0.1.0 Edge object carries no
+	// timestamps and the sdk client does not surface the HTTP status, so the
+	// runtime backend cannot answer it.
+	ReportsEdgeCreation bool
+}
+
+// Run executes the contract suite against a backend that can express
+// everything the contract describes.
 func Run(t *testing.T, newStore Factory) {
+	t.Helper()
+
+	RunWith(t, newStore, Options{ReportsEdgeCreation: true})
+}
+
+// RunWith executes the contract suite with the backend's capabilities
+// declared.
+func RunWith(t *testing.T, newStore Factory, options Options) {
 	t.Helper()
 
 	t.Run("AssetUpsertIsIdempotentByTypeAndValue", func(t *testing.T) {
@@ -45,7 +65,7 @@ func Run(t *testing.T, newStore Factory) {
 		assetListPagination(t, newStore)
 	})
 	t.Run("EdgeUpsertIsIdempotentByTriple", func(t *testing.T) {
-		edgeUpsert(t, newStore)
+		edgeUpsert(t, newStore, options)
 	})
 	t.Run("EdgeUpsertRejectsInvalidRequests", func(t *testing.T) {
 		edgeValidation(t, newStore)
@@ -367,7 +387,7 @@ func assetListPagination(t *testing.T, newStore Factory) {
 	})
 }
 
-func edgeUpsert(t *testing.T, newStore Factory) {
+func edgeUpsert(t *testing.T, newStore Factory, options Options) {
 	backend := newStore(t)
 	ctx := context.Background()
 	source := seedAsset(t, backend, store.AssetTypeSubdomain, "api.example.com")
@@ -382,14 +402,14 @@ func edgeUpsert(t *testing.T, newStore Factory) {
 	if err != nil {
 		t.Fatalf("upsert edge: %v", err)
 	}
-	if !created {
+	if options.ReportsEdgeCreation && !created {
 		t.Error("created = false on the first edge upsert")
 	}
 	if edge.RelType != "resolves_to" {
 		t.Errorf("rel_type = %q, want %q", edge.RelType, "resolves_to")
 	}
 
-	_, created, err = backend.UpsertEdge(ctx, store.EdgeUpsert{
+	repeated, created, err := backend.UpsertEdge(ctx, store.EdgeUpsert{
 		SrcAssetID: source.ID,
 		DstAssetID: target.ID,
 		RelType:    "resolves_to",
@@ -397,8 +417,15 @@ func edgeUpsert(t *testing.T, newStore Factory) {
 	if err != nil {
 		t.Fatalf("repeat upsert: %v", err)
 	}
-	if created {
+	if options.ReportsEdgeCreation && created {
 		t.Error("created = true when repeating the same triple")
+	}
+	// Whatever the backend can say about creation, repeating a triple must be
+	// accepted and describe the same edge.
+	if repeated.SrcAssetID != edge.SrcAssetID ||
+		repeated.DstAssetID != edge.DstAssetID ||
+		repeated.RelType != edge.RelType {
+		t.Errorf("repeat upsert = %+v, want the same edge as %+v", repeated, edge)
 	}
 
 	// Direction and type are part of the identity.
@@ -410,7 +437,7 @@ func edgeUpsert(t *testing.T, newStore Factory) {
 	if err != nil {
 		t.Fatalf("reversed upsert: %v", err)
 	}
-	if !created {
+	if options.ReportsEdgeCreation && !created {
 		t.Error("the reversed edge was treated as the same edge")
 	}
 }

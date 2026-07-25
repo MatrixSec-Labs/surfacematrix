@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package runtime_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store/runtime"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store/storetest"
+)
+
+// runtimeURLEnv points the integration test at a real runtime. Without it the
+// suite runs against the in-process stand-in, so `go test ./...` never needs a
+// server.
+const runtimeURLEnv = "SURFACEMATRIX_RUNTIME_URL"
+
+// TestRuntimeSatisfiesTheStoreContract runs the same suite the in-memory
+// backend runs. Passing it is what "swapping the backend is invisible
+// upstream" means in practice.
+func TestRuntimeSatisfiesTheStoreContract(t *testing.T) {
+	storetest.RunWith(t, func(t *testing.T) store.Store {
+		fake := newFakeRuntime(t)
+		backend, err := runtime.New(runtime.Config{
+			BaseURL:    fake.URL(),
+			HTTPClient: fake.server.Client(),
+		})
+		if err != nil {
+			t.Fatalf("build runtime store: %v", err)
+		}
+
+		return backend
+	}, storetest.Options{
+		// data-model v0.1.0 gives an Edge no timestamps and the sdk client
+		// does not surface the status code, so a created edge and an updated
+		// one are indistinguishable over the wire.
+		ReportsEdgeCreation: false,
+	})
+}
+
+// TestRuntimeIntegration runs the same suite against a real runtime when one
+// is configured, which is the only way to prove the contract end to end.
+func TestRuntimeIntegration(t *testing.T) {
+	baseURL := strings.TrimSpace(os.Getenv(runtimeURLEnv))
+	if baseURL == "" {
+		t.Skipf("set %s to run against a live runtime", runtimeURLEnv)
+	}
+
+	storetest.RunWith(t, func(t *testing.T) store.Store {
+		backend, err := runtime.New(runtime.Config{
+			BaseURL: baseURL,
+			Token:   os.Getenv("SURFACEMATRIX_RUNTIME_TOKEN"),
+		})
+		if err != nil {
+			t.Fatalf("build runtime store: %v", err)
+		}
+
+		return backend
+	}, storetest.Options{ReportsEdgeCreation: false})
+}
+
+func TestNewRejectsUnusableConfiguration(t *testing.T) {
+	testCases := []struct {
+		name   string
+		config runtime.Config
+	}{
+		{name: "missing base URL", config: runtime.Config{}},
+		{name: "blank base URL", config: runtime.Config{BaseURL: "   "}},
+		{name: "non-HTTP scheme", config: runtime.Config{BaseURL: "file:///etc/passwd"}},
+		{name: "not a URL", config: runtime.Config{BaseURL: "://nope"}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, err := runtime.New(testCase.config)
+			if err == nil {
+				t.Fatal("configuration was accepted, want an error")
+			}
+			if !store.IsInvalidRequest(err) {
+				t.Errorf("error code = %q, want %q", store.CodeOf(err), store.CodeInvalidRequest)
+			}
+		})
+	}
+}
+
+// TestErrorEnvelopeMapping pins the contract's error codes onto the store's,
+// which is what lets a caller handle a runtime failure exactly as it handles
+// an in-memory one.
+func TestErrorEnvelopeMapping(t *testing.T) {
+	testCases := []struct {
+		name     string
+		status   int
+		body     string
+		wantCode store.Code
+	}{
+		{
+			name:     "invalid request",
+			status:   http.StatusBadRequest,
+			body:     `{"error":{"code":"invalid_request","message":"asset type is unknown"}}`,
+			wantCode: store.CodeInvalidRequest,
+		},
+		{
+			name:     "not found",
+			status:   http.StatusNotFound,
+			body:     `{"error":{"code":"not_found","message":"no such asset"}}`,
+			wantCode: store.CodeNotFound,
+		},
+		{
+			name:     "conflict",
+			status:   http.StatusConflict,
+			body:     `{"error":{"code":"conflict","message":"already exists"}}`,
+			wantCode: store.CodeConflict,
+		},
+		{
+			name:     "internal",
+			status:   http.StatusInternalServerError,
+			body:     `{"error":{"code":"internal","message":"boom"}}`,
+			wantCode: store.CodeInternal,
+		},
+		{
+			// Authentication has no data-model code; it must not be silently
+			// swallowed, so it surfaces as internal with the detail intact.
+			name:     "unauthenticated",
+			status:   http.StatusUnauthorized,
+			body:     `{"error":{"code":"unauthenticated","message":"token expired"}}`,
+			wantCode: store.CodeInternal,
+		},
+		{
+			name:     "unparsable body",
+			status:   http.StatusBadGateway,
+			body:     `<html>gateway</html>`,
+			wantCode: store.CodeInternal,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(
+				func(writer http.ResponseWriter, _ *http.Request) {
+					writer.Header().Set("Content-Type", "application/json")
+					writer.WriteHeader(testCase.status)
+					_, _ = writer.Write([]byte(testCase.body))
+				},
+			))
+			t.Cleanup(server.Close)
+
+			backend, err := runtime.New(runtime.Config{
+				BaseURL:    server.URL,
+				HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatalf("build runtime store: %v", err)
+			}
+
+			_, _, err = backend.UpsertAsset(context.Background(), store.AssetUpsert{
+				Type:  store.AssetTypeDomain,
+				Value: "example.com",
+			})
+			if err == nil {
+				t.Fatal("upsert succeeded, want the server error surfaced")
+			}
+			if got := store.CodeOf(err); got != testCase.wantCode {
+				t.Errorf("error code = %q, want %q (error: %v)", got, testCase.wantCode, err)
+			}
+			if !strings.Contains(err.Error(), "upsert asset") {
+				t.Errorf("error = %v, want the failing operation named", err)
+			}
+		})
+	}
+}
+
+func TestUnauthenticatedKeepsItsDetail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(
+		func(writer http.ResponseWriter, _ *http.Request) {
+			writer.WriteHeader(http.StatusUnauthorized)
+			_, _ = writer.Write([]byte(
+				`{"error":{"code":"unauthenticated","message":"token expired"}}`,
+			))
+		},
+	))
+	t.Cleanup(server.Close)
+
+	backend, err := runtime.New(runtime.Config{
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+
+	_, err = backend.GetAsset(context.Background(), "some-id")
+	if err == nil {
+		t.Fatal("get succeeded, want an error")
+	}
+	// An operator cannot fix a bad token if the message only says "internal".
+	for _, want := range []string{"unauthenticated", "401", "token expired"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
+// TestClientSideValidationCostsNoRoundTrip proves the shared validation runs
+// before the transport, so a client mistake reports the same code as it would
+// against the in-memory backend.
+func TestClientSideValidationCostsNoRoundTrip(t *testing.T) {
+	fake := newFakeRuntime(t)
+	backend, err := runtime.New(runtime.Config{
+		BaseURL:    fake.URL(),
+		HTTPClient: fake.server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+
+	ctx := context.Background()
+	before := fake.requests
+
+	if _, _, err := backend.UpsertAsset(ctx, store.AssetUpsert{Type: "spaceship", Value: "x"}); !store.IsInvalidRequest(err) {
+		t.Errorf("asset error = %v, want invalid_request", err)
+	}
+	if _, _, err := backend.UpsertFinding(ctx, store.FindingUpsert{AssetID: "a"}); !store.IsInvalidRequest(err) {
+		t.Errorf("finding error = %v, want invalid_request", err)
+	}
+	if _, _, err := backend.UpsertEdge(ctx, store.EdgeUpsert{
+		SrcAssetID: "a", DstAssetID: "b", RelType: "points_at",
+	}); !store.IsInvalidRequest(err) {
+		t.Errorf("edge error = %v, want invalid_request", err)
+	}
+	if _, err := backend.GetAsset(ctx, ""); !store.IsInvalidRequest(err) {
+		t.Errorf("empty id error = %v, want invalid_request", err)
+	}
+	if _, err := backend.ListFindings(ctx, store.FindingFilter{Sort: "alphabetical"}); !store.IsInvalidRequest(err) {
+		t.Errorf("sort error = %v, want invalid_request", err)
+	}
+
+	if fake.requests != before {
+		t.Errorf("requests = %d, want none: rejected input must not reach the runtime",
+			fake.requests-before)
+	}
+}
+
+// TestTransportFailureIsInternal covers a runtime that is simply not there.
+func TestTransportFailureIsInternal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(
+		func(http.ResponseWriter, *http.Request) {},
+	))
+	unreachable := server.URL
+	server.Close()
+
+	backend, err := runtime.New(runtime.Config{BaseURL: unreachable})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+
+	_, _, err = backend.UpsertAsset(context.Background(), store.AssetUpsert{
+		Type:  store.AssetTypeDomain,
+		Value: "example.com",
+	})
+	if err == nil {
+		t.Fatal("upsert succeeded against a closed server")
+	}
+	if store.CodeOf(err) != store.CodeInternal {
+		t.Errorf("error code = %q, want %q", store.CodeOf(err), store.CodeInternal)
+	}
+}
+
+func TestCanceledContextIsReported(t *testing.T) {
+	fake := newFakeRuntime(t)
+	backend, err := runtime.New(runtime.Config{
+		BaseURL:    fake.URL(),
+		HTTPClient: fake.server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, _, err = backend.UpsertAsset(ctx, store.AssetUpsert{
+		Type:  store.AssetTypeDomain,
+		Value: "example.com",
+	})
+	if err == nil {
+		t.Fatal("upsert succeeded on a canceled context")
+	}
+	if store.CodeOf(err) != store.CodeInternal {
+		t.Errorf("error code = %q, want %q", store.CodeOf(err), store.CodeInternal)
+	}
+	if !strings.Contains(err.Error(), "interrupted") {
+		t.Errorf("error = %v, want it to explain the interruption", err)
+	}
+}
+
+// TestBearerTokenIsSent checks the token reaches the runtime, since a store
+// that silently drops it would fail only in production.
+func TestBearerTokenIsSent(t *testing.T) {
+	authorization := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(
+		func(writer http.ResponseWriter, request *http.Request) {
+			authorization <- request.Header.Get("Authorization")
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(http.StatusCreated)
+			_, _ = writer.Write([]byte(`{"id":"1","type":"domain","value":"example.com"}`))
+		},
+	))
+	t.Cleanup(server.Close)
+
+	backend, err := runtime.New(runtime.Config{
+		BaseURL:    server.URL,
+		Token:      "secret-token",
+		HTTPClient: server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+
+	if _, _, err := backend.UpsertAsset(context.Background(), store.AssetUpsert{
+		Type:  store.AssetTypeDomain,
+		Value: "example.com",
+	}); err != nil {
+		t.Fatalf("upsert asset: %v", err)
+	}
+
+	if got := <-authorization; got != "Bearer secret-token" {
+		t.Errorf("Authorization = %q, want the bearer token", got)
+	}
+}

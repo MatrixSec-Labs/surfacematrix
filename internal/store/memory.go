@@ -73,7 +73,7 @@ func (memory *Memory) UpsertAsset(
 	if err := ctx.Err(); err != nil {
 		return Asset{}, false, wrapContext(err)
 	}
-	if err := validateAsset(upsert); err != nil {
+	if err := ValidateAsset(upsert); err != nil {
 		return Asset{}, false, err
 	}
 
@@ -141,12 +141,8 @@ func (memory *Memory) ListAssets(
 	if err := ctx.Err(); err != nil {
 		return AssetPage{}, wrapContext(err)
 	}
-	if filter.Type != "" && !filter.Type.IsValid() {
-		return AssetPage{}, Errorf(
-			CodeInvalidRequest,
-			"asset type %q is not a data-model asset type",
-			filter.Type,
-		)
+	if err := ValidateAssetFilter(filter); err != nil {
+		return AssetPage{}, err
 	}
 
 	after, err := decodeCursor(filter.Cursor)
@@ -165,7 +161,7 @@ func (memory *Memory) ListAssets(
 		}
 	}
 
-	items, next := paginate(matched, after, normalizeLimit(filter.Limit), func(asset Asset) string {
+	items, next := paginate(matched, after, NormalizeLimit(filter.Limit), func(asset Asset) string {
 		return asset.ID
 	})
 
@@ -177,7 +173,7 @@ func (memory *Memory) UpsertEdge(ctx context.Context, upsert EdgeUpsert) (Edge, 
 	if err := ctx.Err(); err != nil {
 		return Edge{}, false, wrapContext(err)
 	}
-	if err := validateEdge(upsert); err != nil {
+	if err := ValidateEdge(upsert); err != nil {
 		return Edge{}, false, err
 	}
 
@@ -218,7 +214,7 @@ func (memory *Memory) UpsertFinding(
 	if err := ctx.Err(); err != nil {
 		return Finding{}, false, wrapContext(err)
 	}
-	if err := validateFinding(upsert); err != nil {
+	if err := ValidateFinding(upsert); err != nil {
 		return Finding{}, false, err
 	}
 
@@ -290,25 +286,9 @@ func (memory *Memory) ListFindings(
 		return FindingPage{}, wrapContext(err)
 	}
 
-	order := filter.Sort
-	if order == "" {
-		order = SortScoreDesc
-	}
-	if !order.IsValid() {
-		return FindingPage{}, Errorf(
-			CodeInvalidRequest,
-			"sort %q is not supported (data-model v0.1.0 supports %q and %q)",
-			filter.Sort,
-			SortScoreDesc,
-			SortLastSeenDesc,
-		)
-	}
-	if filter.Status != "" && !filter.Status.IsValid() {
-		return FindingPage{}, Errorf(
-			CodeInvalidRequest,
-			"finding status %q is not a data-model finding status",
-			filter.Status,
-		)
+	order, err := ValidateFindingFilter(filter)
+	if err != nil {
+		return FindingPage{}, err
 	}
 
 	after, err := decodeCursor(filter.Cursor)
@@ -328,7 +308,7 @@ func (memory *Memory) ListFindings(
 	}
 	sortFindings(matched, order)
 
-	items, next := paginate(matched, after, normalizeLimit(filter.Limit), func(finding Finding) string {
+	items, next := paginate(matched, after, NormalizeLimit(filter.Limit), func(finding Finding) string {
 		return finding.ID
 	})
 
