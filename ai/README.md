@@ -72,6 +72,36 @@ Three guards worth knowing about:
   `MATRIX_AI_ALLOW_PUBLIC` is set, and a gateway refusal is passed through
   rather than retried or routed to another provider.
 
+## Ownership and remediation
+
+With a gateway configured, triage also guesses who owns each asset and drafts
+remediation for the highest-ranked exposures:
+
+```bash
+surfacematrix scan example.com --json | surfacematrix-triage --drafts 10
+```
+
+- **Ownership** is guessed per asset, once per scan, and attached to every
+  finding on it. The prompt asks for a *team or function*, never a named
+  person: this is inventory attribution, not identification of individuals.
+  A guess for an asset that was not sent is dropped.
+- **Drafts** are written only for the top N exposures (`--drafts 0` turns
+  drafting off), because a draft for every finding costs tokens nobody reads.
+- **Remediation only.** The prompt forbids exploitation steps, payloads and
+  proof-of-concept code, and a draft that reads like exploitation is dropped
+  rather than shown. That check is shallow by design — the model and the
+  gateway are where content policy belongs — but a defensive tool should not
+  be the thing that hands someone an exploit.
+
+The two stages are chained and their verdicts merged per finding, so one
+being unavailable does not erase the other: denoising can be down while
+drafting works, and the output says it was partial.
+
+`ownership_confidence` is reported but has no home in data-model v0.1.0 or
+v0.2.0 (TriageResult has `ownership_guess` and nothing for its confidence).
+It is raised with Root alongside the other contract gaps rather than smuggled
+into a field that means something else.
+
 ## Measuring denoising
 
 `surfacematrix_triage.metrics` measures verdicts against findings whose truth
@@ -89,9 +119,9 @@ can produce by itself.
 
 ## Status
 
-M4 #19 (scaffolding, degradation) and #20 (denoising, false-positive
-confidence, metrics) are in. Ownership guessing and remediation drafting land
-with #21; the ai-gateway conformance and sovereignty-invariant suite with #22.
+M4 #19 (scaffolding, degradation), #20 (denoising, false-positive confidence,
+metrics) and #21 (ownership, remediation drafts) are in. The ai-gateway
+conformance and sovereignty-invariant suite lands with #22.
 
 ## Development
 

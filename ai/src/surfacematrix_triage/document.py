@@ -80,6 +80,7 @@ def annotate(document: dict[str, Any], outcome: TriageOutcome) -> dict[str, Any]
                     "is_duplicate": result.is_duplicate,
                     "false_positive_confidence": result.false_positive_confidence,
                     "ownership_guess": result.ownership_guess,
+                    "ownership_confidence": result.ownership_confidence,
                     "remediation_draft": result.remediation_draft,
                     "model": result.model,
                     "prompt_version": result.prompt_version,

@@ -46,6 +46,11 @@ class TriageResult:
     is_duplicate: bool = False
     false_positive_confidence: float | None = None
     ownership_guess: str = ""
+    # The data-model TriageResult has no field for this (v0.1.0 and v0.2.0
+    # alike), so it is reported but not persistable yet. Raised with Root
+    # alongside the other contract gaps rather than smuggled into another
+    # field.
+    ownership_confidence: float | None = None
     remediation_draft: str = ""
     model: str = ""
     prompt_version: str = ""
@@ -59,6 +64,15 @@ class TriageResult:
             message = (
                 "false_positive_confidence must be within 0..1, "
                 f"got {self.false_positive_confidence}"
+            )
+            raise ValueError(message)
+
+        if self.ownership_confidence is not None and not (
+            0.0 <= self.ownership_confidence <= 1.0
+        ):
+            message = (
+                "ownership_confidence must be within 0..1, "
+                f"got {self.ownership_confidence}"
             )
             raise ValueError(message)
 
@@ -144,6 +158,7 @@ class DisabledTriage:
 def build_triage(
     config: GatewayConfig,
     client_factory: Callable[[GatewayConfig], object] | None = None,
+    draft_count: int = 10,
 ) -> Triage:
     """Choose an implementation for the given configuration.
 
@@ -160,6 +175,7 @@ def build_triage(
 
     # Imported here: the SDK is only needed once a gateway is configured, so
     # an unconfigured install neither imports it nor fails without it.
+    from surfacematrix_triage.advise import AdviceTriage, ChainedTriage
     from surfacematrix_triage.client import SDKUnavailableError, build_client
     from surfacematrix_triage.denoise import DenoiseTriage
     from surfacematrix_triage.gateway import GatewayClient, GatewayError
@@ -179,4 +195,9 @@ def build_triage(
             detail="the configured client does not implement the gateway protocol",
         )
 
-    return DenoiseTriage(client=client, config=config)
+    return ChainedTriage(
+        stages=(
+            DenoiseTriage(client=client, config=config),
+            AdviceTriage(client=client, config=config, draft_count=draft_count),
+        )
+    )

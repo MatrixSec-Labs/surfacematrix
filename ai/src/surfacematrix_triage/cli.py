@@ -60,6 +60,16 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--drafts",
+        type=int,
+        default=10,
+        metavar="N",
+        help=(
+            "draft remediation for the N highest-ranked exposures (0 to turn "
+            "drafting off). Ownership is still guessed for every asset"
+        ),
+    )
+    parser.add_argument(
         "--require-model",
         action="store_true",
         help=(
@@ -91,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return EXIT_USAGE
 
-    outcome = build_triage(load_config()).judge(findings)
+    outcome = build_triage(load_config(), draft_count=arguments.drafts).judge(findings)
     annotated = annotate(document, outcome)
     if arguments.min_confidence is not None:
         annotated = suppress(annotated, outcome, arguments.min_confidence)
