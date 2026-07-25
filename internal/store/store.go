@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package store is the persistence boundary for the unified exposure graph.
+//
+// The interface mirrors the data-model HTTP contract v0.1.0 (`/v1/data`)
+// exactly: assets upsert by type+value, edges by their triple, findings by
+// dedup_key, findings list sorted score_desc by default, and pagination by
+// limit plus an opaque cursor. Mirroring the contract rather than inventing a
+// convenient shape is the point — it keeps the in-memory backend and the
+// runtime backend behaviourally identical, so swapping them is invisible
+// upstream.
+//
+// The contract is the ceiling as well as the floor: v0.1.0 has no edge
+// listing, no batch write and no graph traversal, so neither does this
+// interface. Those are reserved for v0.2.
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+)
+
+// Pagination limits from the contract: default 50, maximum 200.
+const (
+	DefaultLimit = 50
+	MaxLimit     = 200
+)
+
+// AssetType is the contract's Asset.type enum.
+type AssetType string
+
+const (
+	AssetTypeDomain        AssetType = "domain"
+	AssetTypeSubdomain     AssetType = "subdomain"
+	AssetTypeIP            AssetType = "ip"
+	AssetTypeASN           AssetType = "asn"
+	AssetTypeCert          AssetType = "cert"
+	AssetTypeHost          AssetType = "host"
+	AssetTypeService       AssetType = "service"
+	AssetTypeWebApp        AssetType = "webapp"
+	AssetTypeAPI           AssetType = "api"
+	AssetTypeCloudResource AssetType = "cloud_resource"
+	AssetTypeSaaS          AssetType = "saas"
+)
+
+// IsValid reports whether the asset type is part of the contract enum.
+func (assetType AssetType) IsValid() bool {
+	switch assetType {
+	case AssetTypeDomain,
+		AssetTypeSubdomain,
+		AssetTypeIP,
+		AssetTypeASN,
+		AssetTypeCert,
+		AssetTypeHost,
+		AssetTypeService,
+		AssetTypeWebApp,
+		AssetTypeAPI,
+		AssetTypeCloudResource,
+		AssetTypeSaaS:
+		return true
+	default:
+		return false
+	}
+}
+
+// FindingStatus is the contract's Finding.status enum.
+type FindingStatus string
+
+const (
+	FindingStatusOpen          FindingStatus = "open"
+	FindingStatusTriaged       FindingStatus = "triaged"
+	FindingStatusFalsePositive FindingStatus = "false_positive"
+	FindingStatusAccepted      FindingStatus = "accepted"
+	FindingStatusFixed         FindingStatus = "fixed"
+	FindingStatusRegressed     FindingStatus = "regressed"
+)
+
+// IsValid reports whether the status is part of the contract enum.
+func (status FindingStatus) IsValid() bool {
+	switch status {
+	case FindingStatusOpen,
+		FindingStatusTriaged,
+		FindingStatusFalsePositive,
+		FindingStatusAccepted,
+		FindingStatusFixed,
+		FindingStatusRegressed:
+		return true
+	default:
+		return false
+	}
+}
+
+// AssetState values. v0.1 only ever writes active assets.
+const AssetStateActive = "active"
+
+// Sort orders accepted by ListFindings. The default is deliberately
+// score_desc: ranking by exploitability rather than by CVSS count is the
+// product's whole argument.
+type Sort string
+
+const (
+	SortScoreDesc    Sort = "score_desc"
+	SortLastSeenDesc Sort = "last_seen_desc"
+)
+
+// IsValid reports whether the sort order is supported by v0.1.0.
+func (sort Sort) IsValid() bool {
+	return sort == SortScoreDesc || sort == SortLastSeenDesc
+}
+
+// AssetUpsert is the request body of POST /v1/data/assets.
+type AssetUpsert struct {
+	Type        AssetType
+	Value       string
+	Source      string
+	Confidence  *float64
+	Criticality string
+	Environment string
+	OwnerID     *string
+	Tags        []string
+	Attributes  map[string]any
+}
+
+// Asset is the contract's Asset response object.
+type Asset struct {
+	ID          string
+	Type        AssetType
+	Value       string
+	Source      string
+	Confidence  float64
+	State       string
+	OwnerID     *string
+	Criticality string
+	Environment string
+	Tags        []string
+	Attributes  map[string]any
+	FirstSeen   time.Time
+	LastSeen    time.Time
+}
+
+// EdgeUpsert is the request body of POST /v1/data/edges.
+type EdgeUpsert struct {
+	SrcAssetID string
+	DstAssetID string
+	RelType    string
+	Attributes map[string]any
+}
+
+// Edge is the contract's Edge response object.
+type Edge struct {
+	SrcAssetID string
+	DstAssetID string
+	RelType    string
+	Attributes map[string]any
+}
+
+// FindingUpsert is the request body of POST /v1/data/findings.
+type FindingUpsert struct {
+	AssetID      string
+	Kind         string
+	Title        string
+	SourceEngine string
+	DedupKey     string
+	ServiceID    *string
+	CVEID        *string
+	SeverityRaw  string
+	TemplateID   string
+	Status       FindingStatus
+	Score        *float64
+	Factors      map[string]any
+}
+
+// Finding is the contract's Finding response object.
+type Finding struct {
+	ID           string
+	AssetID      string
+	Kind         string
+	Title        string
+	SourceEngine string
+	DedupKey     string
+	ServiceID    *string
+	CVEID        *string
+	SeverityRaw  string
+	TemplateID   string
+	Status       FindingStatus
+	Score        *float64
+	Factors      map[string]any
+	FirstSeen    time.Time
+	LastSeen     time.Time
+}
+
+// AssetFilter is the query of GET /v1/data/assets.
+type AssetFilter struct {
+	Type        AssetType
+	State       string
+	OwnerID     string
+	Criticality string
+	Environment string
+	Tag         string
+	Limit       int
+	Cursor      string
+}
+
+// FindingFilter is the query of GET /v1/data/findings.
+type FindingFilter struct {
+	AssetID  string
+	Status   FindingStatus
+	Kind     string
+	MinScore *float64
+	Sort     Sort
+	Limit    int
+	Cursor   string
+}
+
+// AssetPage is a page of assets plus the cursor for the next one. An empty
+// NextCursor means the last page.
+type AssetPage struct {
+	Items      []Asset
+	NextCursor string
+}
+
+// FindingPage is a page of findings plus the cursor for the next one.
+type FindingPage struct {
+	Items      []Finding
+	NextCursor string
+}
+
+// Store is the persistence contract. Implementations must be safe for
+// concurrent use.
+//
+// Upserts report whether the record was created, mirroring the contract's
+// 201-versus-200 distinction, so a caller can tell a new exposure from a
+// returning one without a second round trip.
+type Store interface {
+	UpsertAsset(ctx context.Context, asset AssetUpsert) (Asset, bool, error)
+	GetAsset(ctx context.Context, id string) (Asset, error)
+	ListAssets(ctx context.Context, filter AssetFilter) (AssetPage, error)
+
+	UpsertEdge(ctx context.Context, edge EdgeUpsert) (Edge, bool, error)
+
+	UpsertFinding(ctx context.Context, finding FindingUpsert) (Finding, bool, error)
+	GetFinding(ctx context.Context, id string) (Finding, error)
+	ListFindings(ctx context.Context, filter FindingFilter) (FindingPage, error)
+}
+
+// Code is the contract's error code. It maps onto HTTP status in the runtime
+// backend: invalid_request/400, not_found/404, conflict/409, internal/500.
+type Code string
+
+const (
+	CodeInvalidRequest Code = "invalid_request"
+	CodeNotFound       Code = "not_found"
+	CodeConflict       Code = "conflict"
+	CodeInternal       Code = "internal"
+)
+
+// Error is a store failure carrying the contract error code, so both backends
+// fail in the same vocabulary.
+type Error struct {
+	Code    Code
+	Message string
+	Err     error
+}
+
+// Error implements error.
+func (storeError *Error) Error() string {
+	if storeError.Err != nil {
+		return fmt.Sprintf("%s: %s: %v", storeError.Code, storeError.Message, storeError.Err)
+	}
+
+	return fmt.Sprintf("%s: %s", storeError.Code, storeError.Message)
+}
+
+// Unwrap exposes the underlying cause.
+func (storeError *Error) Unwrap() error {
+	return storeError.Err
+}
+
+// Errorf builds a store error with the given code.
+func Errorf(code Code, format string, args ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// CodeOf returns the contract error code carried by err, or an empty code if
+// err is not a store error.
+func CodeOf(err error) Code {
+	var storeError *Error
+	if errors.As(err, &storeError) {
+		return storeError.Code
+	}
+
+	return ""
+}
+
+// IsNotFound reports whether err is a contract not_found.
+func IsNotFound(err error) bool {
+	return CodeOf(err) == CodeNotFound
+}
+
+// IsInvalidRequest reports whether err is a contract invalid_request.
+func IsInvalidRequest(err error) bool {
+	return CodeOf(err) == CodeInvalidRequest
+}
+
+// normalizeLimit applies the contract's default and maximum.
+func normalizeLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultLimit
+	}
+	if limit > MaxLimit {
+		return MaxLimit
+	}
+
+	return limit
+}
+
+// validateAsset checks the required fields of an asset upsert.
+func validateAsset(asset AssetUpsert) error {
+	if !asset.Type.IsValid() {
+		return Errorf(CodeInvalidRequest, "asset type %q is not a data-model asset type", asset.Type)
+	}
+	if strings.TrimSpace(asset.Value) == "" {
+		return Errorf(CodeInvalidRequest, "asset value is required")
+	}
+
+	return nil
+}
+
+// validateFinding checks the required fields of a finding upsert.
+func validateFinding(finding FindingUpsert) error {
+	switch {
+	case strings.TrimSpace(finding.AssetID) == "":
+		return Errorf(CodeInvalidRequest, "finding asset_id is required")
+	case strings.TrimSpace(finding.Kind) == "":
+		return Errorf(CodeInvalidRequest, "finding kind is required")
+	case strings.TrimSpace(finding.Title) == "":
+		return Errorf(CodeInvalidRequest, "finding title is required")
+	case strings.TrimSpace(finding.SourceEngine) == "":
+		return Errorf(CodeInvalidRequest, "finding source_engine is required")
+	case strings.TrimSpace(finding.DedupKey) == "":
+		return Errorf(CodeInvalidRequest, "finding dedup_key is required")
+	}
+
+	if finding.Status != "" && !finding.Status.IsValid() {
+		return Errorf(
+			CodeInvalidRequest,
+			"finding status %q is not a data-model finding status",
+			finding.Status,
+		)
+	}
+
+	return nil
+}
+
+// validateEdge checks the required fields of an edge upsert.
+func validateEdge(edge EdgeUpsert) error {
+	switch {
+	case strings.TrimSpace(edge.SrcAssetID) == "":
+		return Errorf(CodeInvalidRequest, "edge src_asset_id is required")
+	case strings.TrimSpace(edge.DstAssetID) == "":
+		return Errorf(CodeInvalidRequest, "edge dst_asset_id is required")
+	case strings.TrimSpace(edge.RelType) == "":
+		return Errorf(CodeInvalidRequest, "edge rel_type is required")
+	}
+
+	// The contract's rel_type enum is the same set the graph validates, so
+	// there is one source of truth for it rather than two that can drift.
+	if !graph.RelType(edge.RelType).IsValid() {
+		return Errorf(
+			CodeInvalidRequest,
+			"edge rel_type %q is not a data-model relationship type",
+			edge.RelType,
+		)
+	}
+
+	return nil
+}
