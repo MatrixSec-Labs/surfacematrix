@@ -86,6 +86,16 @@ go build ./cmd/surfacematrix
 
 Exit codes: `0` scan completed (possibly degraded) · `1` invalid input (unparsable target, unusable exclusion file, everything excluded) · `2` scan aborted or no engine available.
 
+Exploitability data (CISA KEV + FIRST EPSS) lives in a local cache:
+
+```bash
+./surfacematrix feeds status                        # what's installed, how old
+./surfacematrix feeds update                        # the ONLY outbound command
+./surfacematrix feeds update --kev-url https://mirror.internal/kev.json  # or your mirror
+```
+
+Scanning never fetches feed data — it reads the local cache and ranks without it when none is installed. `feeds update` prints every endpoint it contacts before contacting it, and discards a download that fails to parse rather than replacing a working copy.
+
 Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
 
 ```bash
