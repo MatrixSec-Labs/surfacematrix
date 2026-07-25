@@ -143,6 +143,32 @@ func TestWriteJSONDocumentShape(t *testing.T) {
 			exploitability["details"])
 	}
 
+	// The rationale travels with the finding, for every finding.
+	explanation, ok := risk["explanation"].(map[string]any)
+	if !ok {
+		t.Fatalf("finding is missing its explanation: %v", risk)
+	}
+	headline, _ := explanation["headline"].(string)
+	if !strings.HasPrefix(headline, "P2 ") {
+		t.Errorf("headline = %q, want it to open with the tier", headline)
+	}
+	// Four scored factors plus the shadow note: the finding sits on a
+	// subdomain the scan discovered rather than one the operator requested.
+	reasons, _ := explanation["reasons"].([]any)
+	if len(reasons) != 5 {
+		t.Fatalf("reasons = %d, want one per factor plus the shadow note", len(reasons))
+	}
+	note, _ := reasons[len(reasons)-1].(map[string]any)
+	if note["code"] != "shadow-asset" || note["scored"] != false {
+		t.Errorf("last reason = %v, want the unscored shadow note", note)
+	}
+	firstReason, _ := reasons[0].(map[string]any)
+	for _, key := range []string{"code", "factor", "text", "value", "contribution", "scored"} {
+		if _, ok := firstReason[key]; !ok {
+			t.Errorf("reason is missing %q: %v", key, firstReason)
+		}
+	}
+
 	summary, _ := document["summary"].(map[string]any)
 	byTier, _ := summary["findings_by_tier"].(map[string]any)
 	if byTier["P2"] != float64(1) {
@@ -208,7 +234,8 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 	rendered := buffer.String()
 	for _, want := range []string{
 		"SCAN", "TARGETS (1)", "ASSETS (4)", "SERVICES (2)",
-		"FINDINGS (1)", "RELATIONSHIPS (7)", "STAGES (5)", "NOTES (",
+		"FINDINGS (1)", "WHY THESE RANK FIRST (1)",
+		"RELATIONSHIPS (7)", "STAGES (5)", "NOTES (",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing section %q:\n%s", want, rendered)
@@ -272,6 +299,18 @@ func TestOutputFormatsAgree(t *testing.T) {
 		} {
 			if field != "" && !strings.Contains(rendered, field) {
 				t.Errorf("table is missing finding field %q", field)
+			}
+		}
+	}
+	// The rationale is the same text in both formats, headline and every line.
+	for _, finding := range document.Findings {
+		if !strings.Contains(rendered, finding.Risk.Explanation.Headline) {
+			t.Errorf("table is missing the rationale headline %q",
+				finding.Risk.Explanation.Headline)
+		}
+		for _, reason := range finding.Risk.Explanation.Reasons {
+			if !strings.Contains(rendered, reason.Text) {
+				t.Errorf("table is missing the rationale line %q", reason.Text)
 			}
 		}
 	}

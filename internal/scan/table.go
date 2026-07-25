@@ -29,6 +29,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeAssetSection,
 		writeServiceSection,
 		writeFindingSection,
+		writeRationaleSection,
 		writeRelationshipSection,
 		writeStageSection,
 		writeNoteSection,
@@ -217,6 +218,96 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		},
 		rows,
 	)
+}
+
+// RationaleLimit is how many top-ranked findings get a printed rationale.
+// The JSON document always carries the rationale for every finding.
+const RationaleLimit = 10
+
+// writeRationaleSection answers "why does this rank first" for the top
+// findings, using the same wording the JSON document carries.
+func writeRationaleSection(writer io.Writer, result Result, _ Summary) error {
+	shown := min(len(result.Findings), RationaleLimit)
+	title := fmt.Sprintf("WHY THESE RANK FIRST (%d)", shown)
+	if shown < len(result.Findings) {
+		title = fmt.Sprintf("WHY THESE RANK FIRST (top %d of %d)", shown, len(result.Findings))
+	}
+
+	if shown == 0 {
+		return writeRows(writer, title, nil, nil)
+	}
+
+	if _, err := fmt.Fprintf(writer, "%s\n", title); err != nil {
+		return fmt.Errorf("write scan table section %q: %w", title, err)
+	}
+
+	for index, scored := range result.Findings[:shown] {
+		finding := scored.Record.Finding
+		_, err := fmt.Fprintf(
+			writer,
+			"  %d. %s\n     %s\n",
+			index+1,
+			scored.Explanation.Headline,
+			text(findingLabel(finding)),
+		)
+		if err != nil {
+			return fmt.Errorf("write scan table section %q: %w", title, err)
+		}
+
+		table := tabwriter.NewWriter(writer, 0, 0, 2, ' ', 0)
+		for _, reason := range scored.Explanation.Reasons {
+			contribution := emptyCell
+			if reason.Scored {
+				contribution = fmt.Sprintf("%+.1f", reason.Contribution)
+			}
+
+			_, err := fmt.Fprintf(
+				table,
+				"       %s\t%s\t%s\n",
+				strings.ReplaceAll(reason.Factor, "_", " "),
+				contribution,
+				text(reason.Text),
+			)
+			if err != nil {
+				return fmt.Errorf("write scan table section %q: %w", title, err)
+			}
+		}
+		if err := table.Flush(); err != nil {
+			return fmt.Errorf("write scan table section %q: %w", title, err)
+		}
+	}
+
+	if _, err := fmt.Fprintln(writer); err != nil {
+		return fmt.Errorf("write scan table section %q: %w", title, err)
+	}
+
+	return nil
+}
+
+// findingLabel identifies a finding in one line of rationale output.
+func findingLabel(finding graph.Finding) string {
+	label := finding.AssetValue
+	if finding.Port != 0 {
+		label += ":" + formatPort(finding.Port)
+	}
+	if title := strings.TrimSpace(finding.Title); title != "" {
+		label += "  " + title
+	}
+	if identifier := firstNonEmptyCell(finding.CVE, finding.Template); identifier != emptyCell {
+		label += "  [" + identifier + "]"
+	}
+
+	return label
+}
+
+func firstNonEmptyCell(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+
+	return emptyCell
 }
 
 func writeRelationshipSection(writer io.Writer, result Result, _ Summary) error {

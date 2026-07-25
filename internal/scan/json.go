@@ -113,13 +113,32 @@ type jsonFinding struct {
 // jsonRisk is the explainable ranking of one finding. Factors keep their raw
 // inputs so a consumer can recompute or audit the score.
 type jsonRisk struct {
-	Tier      string       `json:"tier"`
-	Score     float64      `json:"score"`
-	KEV       bool         `json:"kev"`
-	EPSS      *float64     `json:"epss"`
-	Reachable bool         `json:"reachable"`
-	Shadow    bool         `json:"shadow_asset"`
-	Factors   []jsonFactor `json:"factors"`
+	Tier        string          `json:"tier"`
+	Score       float64         `json:"score"`
+	KEV         bool            `json:"kev"`
+	EPSS        *float64        `json:"epss"`
+	Reachable   bool            `json:"reachable"`
+	Shadow      bool            `json:"shadow_asset"`
+	Factors     []jsonFactor    `json:"factors"`
+	Explanation jsonExplanation `json:"explanation"`
+}
+
+// jsonExplanation is the deterministic "why does this rank here" rationale.
+// The same wording appears in the table output.
+type jsonExplanation struct {
+	Headline string       `json:"headline"`
+	Reasons  []jsonReason `json:"reasons"`
+}
+
+type jsonReason struct {
+	Code         string  `json:"code"`
+	Factor       string  `json:"factor"`
+	Text         string  `json:"text"`
+	Value        float64 `json:"value"`
+	Contribution float64 `json:"contribution"`
+	// Scored is false for a note that qualifies a factor already counted
+	// above, so a consumer summing contributions cannot double-count it.
+	Scored bool `json:"scored"`
 }
 
 type jsonFactor struct {
@@ -341,21 +360,22 @@ func newJSONFindings(findings []prioritize.ScoredFinding) []jsonFinding {
 			MatchedAt:    record.Finding.MatchedAt,
 			Sources:      nonNilStrings(record.Sources),
 			Occurrences:  record.Occurrences,
-			Risk:         newJSONRisk(scored.Risk),
+			Risk:         newJSONRisk(scored.Risk, scored.Explanation),
 		})
 	}
 
 	return converted
 }
 
-func newJSONRisk(risk prioritize.RiskScore) jsonRisk {
+func newJSONRisk(risk prioritize.RiskScore, explanation prioritize.Explanation) jsonRisk {
 	converted := jsonRisk{
-		Tier:      risk.Tier.String(),
-		Score:     risk.Score,
-		KEV:       risk.KEV,
-		Reachable: risk.Reachable,
-		Shadow:    risk.Shadow,
-		Factors:   make([]jsonFactor, 0, len(risk.Factors)),
+		Tier:        risk.Tier.String(),
+		Score:       risk.Score,
+		KEV:         risk.KEV,
+		Reachable:   risk.Reachable,
+		Shadow:      risk.Shadow,
+		Factors:     make([]jsonFactor, 0, len(risk.Factors)),
+		Explanation: newJSONExplanation(explanation),
 	}
 	if risk.HasEPSS {
 		epss := risk.EPSS
@@ -376,6 +396,25 @@ func newJSONRisk(risk prioritize.RiskScore) jsonRisk {
 			Available:    factor.Available,
 			Basis:        factor.Basis,
 			Details:      details,
+		})
+	}
+
+	return converted
+}
+
+func newJSONExplanation(explanation prioritize.Explanation) jsonExplanation {
+	converted := jsonExplanation{
+		Headline: explanation.Headline,
+		Reasons:  make([]jsonReason, 0, len(explanation.Reasons)),
+	}
+	for _, reason := range explanation.Reasons {
+		converted.Reasons = append(converted.Reasons, jsonReason{
+			Code:         reason.Code,
+			Factor:       reason.Factor,
+			Text:         reason.Text,
+			Value:        reason.Value,
+			Contribution: reason.Contribution,
+			Scored:       reason.Scored,
 		})
 	}
 

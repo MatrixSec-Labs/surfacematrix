@@ -125,10 +125,12 @@ func (score RiskScore) Factor(name string) (Factor, bool) {
 	return Factor{}, false
 }
 
-// ScoredFinding pairs a graph finding with its risk score.
+// ScoredFinding pairs a graph finding with its risk score and the
+// deterministic rationale for that score.
 type ScoredFinding struct {
-	Record graph.FindingRecord
-	Risk   RiskScore
+	Record      graph.FindingRecord
+	Risk        RiskScore
+	Explanation Explanation
 }
 
 // Weights are the per-factor weights of the in-tier score. They are
@@ -255,9 +257,14 @@ func (engine *Engine) Rank(input Input) []ScoredFinding {
 	context := newExposureContext(input)
 	scored := make([]ScoredFinding, 0, len(input.Findings))
 	for _, record := range input.Findings {
+		risk := engine.score(record, context)
 		scored = append(scored, ScoredFinding{
 			Record: record,
-			Risk:   engine.score(record, context),
+			Risk:   risk,
+			Explanation: engine.explain(risk, scoredFindingContext{
+				assetValue: record.Finding.AssetValue,
+				severity:   record.Finding.Severity,
+			}),
 		})
 	}
 

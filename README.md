@@ -107,7 +107,19 @@ Hard rules pick the tier, so what an attacker can reach outranks what a scanner 
 | **P2** | EPSS ≥ 0.1, or a reachable high/critical exposure |
 | **P3** | Everything else |
 
-Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·business + 0.05·attack_path)` orders the list. Reachability is what the scan *observed* (an open port, a probed URL), not what a CVE record claims. Every factor keeps its raw evidence — KEV date, EPSS score and percentile, matched template, HTTP status — so a score can be recomputed and audited. Business criticality and attack path have no data source yet; they use documented neutral values and are marked unavailable rather than faked.
+Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·business + 0.05·attack_path)` orders the list. Reachability is what the scan *observed* (an open port, a probed URL), not what a CVE record claims. Business criticality and attack path have no data source yet; they use documented neutral values and are marked unavailable rather than faked.
+
+Every finding says why it ranks where it does, generated from its factors — no model involved, so the rationale survives running without any AI or feed:
+
+```
+WHY THESE RANK FIRST (2)
+  1. P0 · 87.5 — known exploited in the wild, and reachable
+     api.example.com:443  Apache Log4j2 RCE  [CVE-2021-44228]
+       exploitability        +50.0  listed in the CISA known-exploited catalog, added 2021-12-10, with known ransomware campaign use
+       exposure              +30.0  reachable over the web on api.example.com:443/tcp (HTTP 200)
+       business criticality   +7.5  no business context yet: scored at the neutral default 0.50
+       attack path            +0.0  no attack-path analysis yet: contributes nothing to the score
+```
 
 Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
 
