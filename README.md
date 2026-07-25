@@ -127,7 +127,7 @@ export MATRIX_RUNTIME_TOKEN=…                     # token is read from the env
 ./surfacematrix scan example.com                  # persists, and compares against what's stored
 ```
 
-Nothing else changes: the pipeline, the ranking and the output cannot tell which backend they were given, and both backends are held to the same behavioural contract suite. Without `MATRIX_RUNTIME_URL` the scan stays entirely in memory, so SurfaceMatrix remains self-hostable with nothing else running.
+Nothing else changes: the pipeline, the ranking and the output cannot tell which backend they were given, and both backends are held to the same behavioural contract suite — plus the handbook's data-model conformance vectors, replayed against each of them in CI. Without `MATRIX_RUNTIME_URL` the scan stays entirely in memory, so SurfaceMatrix remains self-hostable with nothing else running.
 
 ### Why a finding ranks where it does
 
