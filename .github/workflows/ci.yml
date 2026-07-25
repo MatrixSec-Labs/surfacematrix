@@ -43,6 +43,29 @@ jobs:
       - name: data-model conformance (memory + runtime backends)
         run: go test ./internal/store/... -run 'Conformance|VendoredVectorsArePinned' -v
 
+  # The AI triage layer is Python and self-contained (ai/), so it gets its own
+  # job rather than being bolted onto the Go ones.
+  ai:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Types
+        run: mypy
+      - name: Test
+        run: pytest -q
+
   lint:
     runs-on: ubuntu-latest
     steps:

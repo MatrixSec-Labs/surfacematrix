@@ -1,0 +1,502 @@
+{
+  "schema_version": "0.2",
+  "scan": {
+    "started_at": "2026-07-25T09:00:00Z",
+    "finished_at": "2026-07-25T09:00:01Z",
+    "duration_ms": 1000
+  },
+  "targets": {
+    "requested": [
+      "example.com"
+    ],
+    "accepted": [
+      {
+        "raw": "example.com",
+        "kind": "domain",
+        "value": "example.com"
+      }
+    ],
+    "excluded": [],
+    "invalid": [],
+    "excluded_discovered": [],
+    "invalid_discovered": []
+  },
+  "assets": [
+    {
+      "value": "example.com",
+      "sources": [
+        "target"
+      ],
+      "occurrences": 1
+    },
+    {
+      "value": "api.example.com",
+      "sources": [
+        "subfinder"
+      ],
+      "occurrences": 1
+    },
+    {
+      "value": "www.example.com",
+      "sources": [
+        "subfinder"
+      ],
+      "occurrences": 1
+    },
+    {
+      "value": "93.184.216.34",
+      "sources": [
+        "dnsx"
+      ],
+      "occurrences": 1
+    }
+  ],
+  "services": [
+    {
+      "asset_value": "api.example.com",
+      "protocol": "tcp",
+      "port": 8080,
+      "sources": [
+        "naabu"
+      ],
+      "occurrences": 1
+    },
+    {
+      "asset_value": "api.example.com",
+      "protocol": "tcp",
+      "port": 443,
+      "http": {
+        "scheme": "https",
+        "url": "https://api.example.com",
+        "status_code": 200,
+        "title": "API",
+        "webserver": "nginx",
+        "technologies": [
+          "nginx"
+        ]
+      },
+      "sources": [
+        "httpx"
+      ],
+      "occurrences": 1
+    }
+  ],
+  "findings": [
+    {
+      "dedup_key": "e8eff58706b27a928eadf5011239927e2efad2079bff0ab8ead01255730bf299",
+      "asset_value": "api.example.com",
+      "kind": "misconfig",
+      "title": "Exposed admin panel",
+      "severity_raw": "high",
+      "source_engine": "nuclei",
+      "template": "exposed-panel",
+      "cve": "",
+      "port": 443,
+      "matched_at": "https://api.example.com/admin",
+      "sources": [
+        "nuclei"
+      ],
+      "occurrences": 1,
+      "risk": {
+        "tier": "P2",
+        "score": 62.5,
+        "kev": false,
+        "epss": null,
+        "reachable": true,
+        "shadow_asset": true,
+        "factors": [
+          {
+            "name": "exploitability",
+            "value": 0.5,
+            "weight": 0.5,
+            "contribution": 25,
+            "available": true,
+            "basis": "template-match",
+            "details": {
+              "engine": "nuclei",
+              "template": "exposed-panel"
+            }
+          },
+          {
+            "name": "exposure",
+            "value": 1,
+            "weight": 0.3,
+            "contribution": 30,
+            "available": true,
+            "basis": "web-reachable",
+            "details": {
+              "http_status": "200",
+              "service": "api.example.com:443/tcp",
+              "shadow_asset": "true"
+            }
+          },
+          {
+            "name": "business_criticality",
+            "value": 0.5,
+            "weight": 0.15,
+            "contribution": 7.5,
+            "available": false,
+            "basis": "no-business-context",
+            "details": {
+              "neutral_default": "0.50"
+            }
+          },
+          {
+            "name": "attack_path",
+            "value": 0,
+            "weight": 0.05,
+            "contribution": 0,
+            "available": false,
+            "basis": "no-attack-path-data",
+            "details": {}
+          }
+        ],
+        "explanation": {
+          "headline": "P2 · 62.5 — reachable exposure rated high, with no exploitation data to confirm it",
+          "reasons": [
+            {
+              "code": "web-reachable",
+              "factor": "exposure",
+              "text": "reachable over the web on api.example.com:443/tcp (HTTP 200)",
+              "value": 1,
+              "contribution": 30,
+              "scored": true
+            },
+            {
+              "code": "template-matched",
+              "factor": "exploitability",
+              "text": "a detection template matched, so a working check exists (exposed-panel via nuclei)",
+              "value": 0.5,
+              "contribution": 25,
+              "scored": true
+            },
+            {
+              "code": "no-business-context",
+              "factor": "business_criticality",
+              "text": "no business context yet: scored at the neutral default 0.50",
+              "value": 0.5,
+              "contribution": 7.5,
+              "scored": true
+            },
+            {
+              "code": "no-attack-path-data",
+              "factor": "attack_path",
+              "text": "no attack-path analysis yet: contributes nothing to the score",
+              "value": 0,
+              "contribution": 0,
+              "scored": true
+            },
+            {
+              "code": "shadow-asset",
+              "factor": "exposure",
+              "text": "api.example.com was discovered by the scan, not requested: shadow inventory nobody is watching",
+              "value": 0,
+              "contribution": 0,
+              "scored": false
+            }
+          ]
+        }
+      },
+      "lifecycle": {
+        "state": "",
+        "first_seen": "2026-07-25T09:00:00Z",
+        "last_seen": "2026-07-25T09:00:00Z",
+        "fixed_at": "",
+        "times_seen": 1,
+        "regressions": 0
+      }
+    },
+    {
+      "dedup_key": "fec39a2b1a3b019691ae14bbb39a3b402a1d8f53f8bbd545defc1bb2936b2258",
+      "asset_value": "api.example.com",
+      "kind": "cve",
+      "title": "Apache Log4j2 RCE",
+      "severity_raw": "critical",
+      "source_engine": "nuclei",
+      "template": "CVE-2021-44228",
+      "cve": "CVE-2021-44228",
+      "port": 443,
+      "matched_at": "https://api.example.com/",
+      "sources": [
+        "nuclei"
+      ],
+      "occurrences": 1,
+      "risk": {
+        "tier": "P2",
+        "score": 62.5,
+        "kev": false,
+        "epss": null,
+        "reachable": true,
+        "shadow_asset": true,
+        "factors": [
+          {
+            "name": "exploitability",
+            "value": 0.5,
+            "weight": 0.5,
+            "contribution": 25,
+            "available": true,
+            "basis": "template-match",
+            "details": {
+              "engine": "nuclei",
+              "template": "CVE-2021-44228"
+            }
+          },
+          {
+            "name": "exposure",
+            "value": 1,
+            "weight": 0.3,
+            "contribution": 30,
+            "available": true,
+            "basis": "web-reachable",
+            "details": {
+              "http_status": "200",
+              "service": "api.example.com:443/tcp",
+              "shadow_asset": "true"
+            }
+          },
+          {
+            "name": "business_criticality",
+            "value": 0.5,
+            "weight": 0.15,
+            "contribution": 7.5,
+            "available": false,
+            "basis": "no-business-context",
+            "details": {
+              "neutral_default": "0.50"
+            }
+          },
+          {
+            "name": "attack_path",
+            "value": 0,
+            "weight": 0.05,
+            "contribution": 0,
+            "available": false,
+            "basis": "no-attack-path-data",
+            "details": {}
+          }
+        ],
+        "explanation": {
+          "headline": "P2 · 62.5 — reachable exposure rated critical, with no exploitation data to confirm it",
+          "reasons": [
+            {
+              "code": "web-reachable",
+              "factor": "exposure",
+              "text": "reachable over the web on api.example.com:443/tcp (HTTP 200)",
+              "value": 1,
+              "contribution": 30,
+              "scored": true
+            },
+            {
+              "code": "template-matched",
+              "factor": "exploitability",
+              "text": "a detection template matched, so a working check exists (CVE-2021-44228 via nuclei)",
+              "value": 0.5,
+              "contribution": 25,
+              "scored": true
+            },
+            {
+              "code": "no-business-context",
+              "factor": "business_criticality",
+              "text": "no business context yet: scored at the neutral default 0.50",
+              "value": 0.5,
+              "contribution": 7.5,
+              "scored": true
+            },
+            {
+              "code": "no-attack-path-data",
+              "factor": "attack_path",
+              "text": "no attack-path analysis yet: contributes nothing to the score",
+              "value": 0,
+              "contribution": 0,
+              "scored": true
+            },
+            {
+              "code": "shadow-asset",
+              "factor": "exposure",
+              "text": "api.example.com was discovered by the scan, not requested: shadow inventory nobody is watching",
+              "value": 0,
+              "contribution": 0,
+              "scored": false
+            }
+          ]
+        }
+      },
+      "lifecycle": {
+        "state": "",
+        "first_seen": "2026-07-25T09:00:00Z",
+        "last_seen": "2026-07-25T09:00:00Z",
+        "fixed_at": "",
+        "times_seen": 1,
+        "regressions": 0
+      }
+    }
+  ],
+  "fixed": [],
+  "relationships": [
+    {
+      "source_asset_value": "api.example.com",
+      "target_asset_value": "93.184.216.34",
+      "rel_type": "resolves_to",
+      "derived": false,
+      "sources": [
+        "dnsx"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "api.example.com",
+      "target_asset_value": "example.com",
+      "rel_type": "subdomain_of",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "www.example.com",
+      "target_asset_value": "example.com",
+      "rel_type": "subdomain_of",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "api.example.com",
+      "target_asset_value": "api.example.com:8080/tcp",
+      "rel_type": "runs_service",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "api.example.com",
+      "target_asset_value": "api.example.com:443/tcp",
+      "rel_type": "runs_service",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "api.example.com:443/tcp",
+      "target_asset_value": "e8eff58706b27a928eadf5011239927e2efad2079bff0ab8ead01255730bf299",
+      "rel_type": "exposes",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    },
+    {
+      "source_asset_value": "api.example.com:443/tcp",
+      "target_asset_value": "fec39a2b1a3b019691ae14bbb39a3b402a1d8f53f8bbd545defc1bb2936b2258",
+      "rel_type": "exposes",
+      "derived": true,
+      "sources": [
+        "graph"
+      ],
+      "occurrences": 1
+    }
+  ],
+  "stages": [
+    {
+      "stage": "subdomain-enumeration",
+      "engine": "subfinder",
+      "binary": "subfinder",
+      "status": "ok",
+      "reason": "",
+      "inputs": 1,
+      "assets": 2,
+      "services": 0,
+      "findings": 0,
+      "relationships": 0,
+      "duration_ms": 1
+    },
+    {
+      "stage": "dns-resolution",
+      "engine": "dnsx",
+      "binary": "dnsx",
+      "status": "ok",
+      "reason": "",
+      "inputs": 3,
+      "assets": 1,
+      "services": 0,
+      "findings": 0,
+      "relationships": 1,
+      "duration_ms": 1
+    },
+    {
+      "stage": "port-scan",
+      "engine": "naabu",
+      "binary": "naabu",
+      "status": "ok",
+      "reason": "",
+      "inputs": 3,
+      "assets": 0,
+      "services": 1,
+      "findings": 0,
+      "relationships": 0,
+      "duration_ms": 1
+    },
+    {
+      "stage": "web-probe",
+      "engine": "httpx",
+      "binary": "httpx",
+      "status": "ok",
+      "reason": "",
+      "inputs": 3,
+      "assets": 0,
+      "services": 1,
+      "findings": 0,
+      "relationships": 0,
+      "duration_ms": 1
+    },
+    {
+      "stage": "exposure-detection",
+      "engine": "nuclei",
+      "binary": "nuclei",
+      "status": "ok",
+      "reason": "",
+      "inputs": 1,
+      "assets": 0,
+      "services": 0,
+      "findings": 2,
+      "relationships": 0,
+      "duration_ms": 1
+    }
+  ],
+  "changes": {
+    "has_baseline": false,
+    "baseline_at": "",
+    "new": 0,
+    "open": 0,
+    "regression": 0,
+    "fixed": 0,
+    "still_fixed": 0
+  },
+  "summary": {
+    "assets": 4,
+    "services": 2,
+    "findings": 2,
+    "relationships": 7,
+    "duplicates_collapsed": 0,
+    "derived_relationships": 6,
+    "findings_by_tier": {
+      "P2": 2
+    },
+    "stages_ok": 5,
+    "stages_skipped": 0,
+    "stages_failed": 0,
+    "degraded": false,
+    "notes": [
+      "kev feed unavailable: no feeds were loaded",
+      "epss feed unavailable: no feeds were loaded"
+    ]
+  }
+}

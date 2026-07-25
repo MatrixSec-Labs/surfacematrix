@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "surfacematrix-triage"
+version = "0.1.0"
+description = "AI triage layer for SurfaceMatrix: denoising and remediation drafting over ranked exposures, through the Matrix AI Gateway"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [{ name = "MatrixSec Labs" }]
+
+# No runtime dependencies on purpose. The gateway is reached through a
+# protocol this package defines, so the layer is installable and testable
+# before the client is wired in (M4 #20/#21), and no model vendor SDK can
+# creep in through a transitive dependency.
+dependencies = []
+
+classifiers = [
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "mypy"]
+
+[project.scripts]
+surfacematrix-triage = "surfacematrix_triage.cli:main"
+
+[tool.setuptools.package-data]
+surfacematrix_triage = ["py.typed"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF", "ANN", "D"]
+ignore = [
+  "D203", # incompatible with D211
+  "D213", # incompatible with D212
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D", "ANN"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+disallow_any_explicit = false
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
