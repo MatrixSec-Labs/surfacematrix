@@ -70,6 +70,24 @@ SurfaceMatrix runs fully standalone. When you later adopt other MatrixSec Labs p
 
 ## Quick start
 
+Works today — the scan pipeline orchestrates the ProjectDiscovery engines end to end and prints what it found:
+
+```bash
+go build ./cmd/surfacematrix
+
+# Install the engines you want; each missing binary degrades the scan
+# (its stage is skipped and reported) instead of failing it.
+#   subfinder → dnsx → naabu → httpx → nuclei
+
+./surfacematrix scan example.com                          # human-readable tables
+./surfacematrix scan example.com --json                   # same data as JSON
+./surfacematrix scan example.com --exclude exclusions.txt # never-scan list
+```
+
+Exit codes: `0` scan completed (possibly degraded) · `1` invalid input (unparsable target, unusable exclusion file, everything excluded) · `2` scan aborted or no engine available.
+
+Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
+
 ```bash
 # Coming with the MVP. Target developer experience:
 docker compose up            # bring up SurfaceMatrix + Matrix Runtime

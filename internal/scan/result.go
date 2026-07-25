@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package scan
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+)
+
+// Stage names identify one engine step of the golden path. They are stable
+// output values: the JSON and table renderers print them verbatim.
+const (
+	StageSubdomainEnumeration = "subdomain-enumeration"
+	StageDNSResolution        = "dns-resolution"
+	StagePortScan             = "port-scan"
+	StageWebProbe             = "web-probe"
+	StageExposureDetection    = "exposure-detection"
+)
+
+// StageStatus is the outcome of one pipeline stage. The engine-sourced values
+// mirror discovery.EngineStatus; the skipped-no-input and
+// skipped-not-configured values are decided by the pipeline itself.
+type StageStatus string
+
+const (
+	StageStatusOK                   StageStatus = "ok"
+	StageStatusSkippedNoInput       StageStatus = "skipped-no-input"
+	StageStatusSkippedNotConfigured StageStatus = "skipped-not-configured"
+	StageStatusSkippedMissingBinary StageStatus = "skipped-missing-binary"
+	StageStatusTimeout              StageStatus = "timeout"
+	StageStatusError                StageStatus = "error"
+)
+
+// IsSkipped reports whether the stage never executed an engine.
+func (status StageStatus) IsSkipped() bool {
+	switch status {
+	case StageStatusSkippedNoInput,
+		StageStatusSkippedNotConfigured,
+		StageStatusSkippedMissingBinary:
+		return true
+	default:
+		return false
+	}
+}
+
+// stageStatusFrom maps a runner engine status onto a stage status.
+func stageStatusFrom(status discovery.EngineStatus) StageStatus {
+	switch status {
+	case discovery.EngineStatusOK:
+		return StageStatusOK
+	case discovery.EngineStatusSkippedMissingBinary:
+		return StageStatusSkippedMissingBinary
+	case discovery.EngineStatusTimeout:
+		return StageStatusTimeout
+	default:
+		return StageStatusError
+	}
+}
+
+// StageReport describes what one stage was given, what it produced, and why it
+// did not run when it was skipped.
+type StageReport struct {
+	Stage         string
+	Engine        string
+	Binary        string
+	Status        StageStatus
+	Reason        string
+	Inputs        int
+	Assets        int
+	Services      int
+	Findings      int
+	Relationships int
+	Duration      time.Duration
+}
+
+// TargetReport records every authorization decision the pipeline made, for the
+// requested targets and for the values discovered by engines mid-run.
+type TargetReport struct {
+	Requested []string
+	Accepted  []target.Target
+	Excluded  []target.ExcludedTarget
+	Invalid   []target.InvalidTarget
+	// ExcludedDiscovered holds engine-discovered values that matched the
+	// exclusion list. They stay in the asset inventory (discovery already
+	// happened) but were never handed to a downstream engine.
+	ExcludedDiscovered []target.ExcludedTarget
+	// InvalidDiscovered holds engine-discovered values that could not be
+	// parsed as a target and were therefore not scanned further (fail-closed).
+	InvalidDiscovered []target.InvalidTarget
+}
+
+// Summary is the aggregate view rendered at the top of both output formats.
+type Summary struct {
+	Assets        int
+	Services      int
+	Findings      int
+	Relationships int
+	StagesOK      int
+	StagesSkipped int
+	StagesFailed  int
+	Degraded      bool
+	Notes         []string
+}
+
+// Result is the complete in-memory outcome of one scan. Assets, services,
+// findings and relationships are concatenated in stage order and are
+// deliberately neither merged nor sorted: deduplication and ranking are M2.
+type Result struct {
+	Targets       TargetReport
+	Assets        []graph.Asset
+	Services      []graph.Service
+	Findings      []graph.Finding
+	Relationships []graph.AssetRelationship
+	Stages        []StageReport
+	StartedAt     time.Time
+	FinishedAt    time.Time
+	Duration      time.Duration
+}
+
+// Summary computes the aggregate counters and the degradation notes.
+func (result Result) Summary() Summary {
+	summary := Summary{
+		Assets:        len(result.Assets),
+		Services:      len(result.Services),
+		Findings:      len(result.Findings),
+		Relationships: len(result.Relationships),
+		Notes:         []string{},
+	}
+
+	for _, stage := range result.Stages {
+		switch {
+		case stage.Status == StageStatusOK:
+			summary.StagesOK++
+		case stage.Status.IsSkipped():
+			summary.StagesSkipped++
+		default:
+			summary.StagesFailed++
+		}
+
+		if stage.Status != StageStatusOK {
+			summary.Notes = append(summary.Notes, stageNote(stage))
+		}
+	}
+
+	summary.Degraded = summary.StagesSkipped > 0 || summary.StagesFailed > 0
+	if summary.StagesOK == 0 && len(result.Stages) > 0 {
+		summary.Notes = append(
+			summary.Notes,
+			"no discovery engine ran: results contain requested targets only",
+		)
+	}
+	for _, excluded := range result.Targets.ExcludedDiscovered {
+		summary.Notes = append(summary.Notes, fmt.Sprintf(
+			"discovered %s was not scanned: %s",
+			excluded.Target.Value,
+			excluded.Reason,
+		))
+	}
+
+	return summary
+}
+
+func stageNote(stage StageReport) string {
+	engine := stage.Engine
+	if engine == "" {
+		engine = "engine"
+	}
+
+	note := fmt.Sprintf("stage %s (%s) %s", stage.Stage, engine, stage.Status)
+	if stage.Reason != "" {
+		note += ": " + stage.Reason
+	}
+
+	return note
+}
+
+// ProducedResults reports whether at least one stage executed an engine
+// successfully. A false value means the scan output carries no engine data.
+func (result Result) ProducedResults() bool {
+	for _, stage := range result.Stages {
+		if stage.Status == StageStatusOK {
+			return true
+		}
+	}
+
+	return false
+}

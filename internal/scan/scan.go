@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package scan runs the end-to-end SurfaceMatrix scan pipeline: it validates
+// and exclusion-gates the requested targets, drives the discovery engines
+// stage by stage, feeds each stage's output into the next, and collects
+// everything into an in-memory Result that renders as JSON or as a table.
+//
+// The pipeline is deliberately in-memory and dependency-free: no persistence
+// (M3), no deduplication or ranking (M2), no cross-repository calls.
+package scan
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"time"
+
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/httpx"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/naabu"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/nuclei"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/subfinder"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+)
+
+// ErrNoTargets reports that nothing scannable remains after target validation
+// and exclusion filtering. The returned Result still carries the target report
+// so the caller can explain the decision.
+var ErrNoTargets = errors.New("no scannable target remains after validation and exclusion filtering")
+
+// EngineSet holds the engine implementation used by each pipeline stage. A nil
+// engine skips its stage as skipped-not-configured; a set with no engine at
+// all falls back to DefaultEngines.
+type EngineSet struct {
+	Subfinder discovery.Engine
+	DNSX      discovery.Engine
+	Naabu     discovery.Engine
+	HTTPX     discovery.Engine
+	Nuclei    discovery.Engine
+}
+
+// DefaultEngines returns the ProjectDiscovery engine plugins wired to the
+// golden path.
+func DefaultEngines() EngineSet {
+	return EngineSet{
+		Subfinder: subfinder.Engine{},
+		DNSX:      dnsx.Engine{},
+		Naabu:     naabu.Engine{},
+		HTTPX:     httpx.Engine{},
+		Nuclei:    nuclei.Engine{},
+	}
+}
+
+func (set EngineSet) isEmpty() bool {
+	return set.Subfinder == nil &&
+		set.DNSX == nil &&
+		set.Naabu == nil &&
+		set.HTTPX == nil &&
+		set.Nuclei == nil
+}
+
+// EngineRunner probes and executes discovery engines. *discovery.Runner is the
+// production implementation; tests substitute a fixture runner so the pipeline
+// is exercised without touching the network or any external binary.
+type EngineRunner interface {
+	Run(
+		ctx context.Context,
+		targets []string,
+		engines []discovery.Engine,
+		configs map[string]discovery.EngineConfig,
+	) (discovery.RunSummary, error)
+}
+
+// Options configures a Pipeline. The zero value is usable and selects the
+// default engines, a default runner, and the wall clock.
+type Options struct {
+	Engines       EngineSet
+	Configs       map[string]discovery.EngineConfig
+	Runner        EngineRunner
+	Exclusions    *target.ExclusionSet
+	EngineTimeout time.Duration
+	Now           func() time.Time
+}
+
+// Pipeline executes the scan golden path.
+type Pipeline struct {
+	engines    EngineSet
+	configs    map[string]discovery.EngineConfig
+	runner     EngineRunner
+	exclusions *target.ExclusionSet
+	now        func() time.Time
+}
+
+// New builds a Pipeline from options, filling in production defaults.
+func New(options Options) *Pipeline {
+	engines := options.Engines
+	if engines.isEmpty() {
+		engines = DefaultEngines()
+	}
+
+	runner := options.Runner
+	if runner == nil {
+		// Stages are sequential because each one consumes the previous stage's
+		// output, so a single engine slot is all the runner needs.
+		runner = discovery.NewRunner(discovery.RunnerConfig{
+			MaxConcurrency: 1,
+			EngineTimeout:  options.EngineTimeout,
+		})
+	}
+
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+
+	return &Pipeline{
+		engines:    engines,
+		configs:    options.Configs,
+		runner:     runner,
+		exclusions: options.Exclusions,
+		now:        now,
+	}
+}
+
+// runState carries the per-stage input sets across the pipeline.
+type runState struct {
+	hostnames *valueSet // seed domains/subdomains plus discovered hostnames
+	scopes    *valueSet // seed IPs, CIDRs and ASNs
+	liveHosts *valueSet // hosts with an observed open port
+	urls      *valueSet // web endpoints observed by the web probe
+	excluded  map[string]struct{}
+	invalid   map[string]struct{}
+}
+
+func newRunState() *runState {
+	return &runState{
+		hostnames: newValueSet(),
+		scopes:    newValueSet(),
+		liveHosts: newValueSet(),
+		urls:      newValueSet(),
+		excluded:  make(map[string]struct{}),
+		invalid:   make(map[string]struct{}),
+	}
+}
+
+// stage is one engine step of the golden path.
+type stage struct {
+	name   string
+	engine discovery.Engine
+	inputs func(*runState) []string
+	absorb func(*Pipeline, *Result, *runState, discovery.Output)
+}
+
+func goldenPath(engines EngineSet) []stage {
+	return []stage{
+		{StageSubdomainEnumeration, engines.Subfinder, subfinderInputs, absorbSubfinder},
+		{StageDNSResolution, engines.DNSX, dnsxInputs, absorbDNSX},
+		{StagePortScan, engines.Naabu, naabuInputs, absorbNaabu},
+		{StageWebProbe, engines.HTTPX, httpxInputs, absorbHTTPX},
+		{StageExposureDetection, engines.Nuclei, nucleiInputs, absorbNuclei},
+	}
+}
+
+// Run executes the full pipeline for the requested raw targets.
+//
+// Engine failures never fail the run: they are recorded as stage reports and
+// the remaining stages continue with whatever input is available. Run returns
+// ErrNoTargets when nothing is scannable, and the context error when the scan
+// is canceled or times out; in both cases the partial Result is still returned.
+func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result, error) {
+	result := Result{StartedAt: pipeline.now()}
+	result.Targets.Requested = append([]string(nil), rawTargets...)
+
+	valid, invalid := target.ParseTargets(rawTargets)
+	filtered := target.Filter(valid, pipeline.exclusions)
+	result.Targets.Accepted = filtered.Accepted
+	result.Targets.Excluded = filtered.Excluded
+	result.Targets.Invalid = append(invalid, filtered.Invalid...)
+
+	if len(filtered.Accepted) == 0 {
+		return pipeline.finish(result), ErrNoTargets
+	}
+
+	state := newRunState()
+	pipeline.seed(&result, state)
+
+	for _, current := range goldenPath(pipeline.engines) {
+		if err := ctx.Err(); err != nil {
+			return pipeline.finish(result), err
+		}
+
+		output, report := pipeline.runStage(ctx, current, current.inputs(state))
+		appendOutput(&result, output)
+		result.Stages = append(result.Stages, report)
+		if report.Status == StageStatusOK {
+			current.absorb(pipeline, &result, state, output)
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return pipeline.finish(result), err
+	}
+
+	return pipeline.finish(result), nil
+}
+
+// seed turns the accepted targets into the initial engine inputs and into the
+// first asset inventory entries. CIDR and ASN targets are scan scopes rather
+// than assets, so they seed the scope set only.
+func (pipeline *Pipeline) seed(result *Result, state *runState) {
+	for _, accepted := range result.Targets.Accepted {
+		switch accepted.Kind {
+		case target.KindDomain, target.KindSubdomain:
+			if state.hostnames.add(accepted.Value) {
+				result.Assets = append(result.Assets, graph.Asset{Value: accepted.Value})
+			}
+		case target.KindIP:
+			if state.scopes.add(accepted.Value) {
+				result.Assets = append(result.Assets, graph.Asset{Value: accepted.Value})
+			}
+		case target.KindCIDR, target.KindASN:
+			state.scopes.add(accepted.Value)
+		}
+	}
+}
+
+// admit validates an engine-discovered value and checks it against the
+// exclusion list before it may become input for a downstream engine. It is
+// fail-closed: an unparsable value is never scanned further.
+func (pipeline *Pipeline) admit(result *Result, state *runState, value string) (string, bool) {
+	parsed, err := target.ParseTarget(value)
+	if err != nil {
+		if _, seen := state.invalid[value]; !seen {
+			state.invalid[value] = struct{}{}
+			result.Targets.InvalidDiscovered = append(
+				result.Targets.InvalidDiscovered,
+				target.InvalidTarget{Raw: value, Err: err},
+			)
+		}
+
+		return "", false
+	}
+
+	blocked, reason := pipeline.exclusions.Match(parsed)
+	if blocked {
+		if _, seen := state.excluded[parsed.Value]; !seen {
+			state.excluded[parsed.Value] = struct{}{}
+			result.Targets.ExcludedDiscovered = append(
+				result.Targets.ExcludedDiscovered,
+				target.ExcludedTarget{Target: parsed, Reason: reason},
+			)
+		}
+
+		return "", false
+	}
+
+	return parsed.Value, true
+}
+
+// runStage executes one engine through the runner and reports the outcome.
+func (pipeline *Pipeline) runStage(
+	ctx context.Context,
+	current stage,
+	inputs []string,
+) (discovery.Output, StageReport) {
+	report := StageReport{Stage: current.name, Inputs: len(inputs)}
+	if current.engine == nil {
+		report.Status = StageStatusSkippedNotConfigured
+		report.Reason = "no engine is configured for this stage"
+
+		return discovery.Output{}, report
+	}
+
+	report.Engine = current.engine.Name()
+	report.Binary = current.engine.BinaryName()
+	if len(inputs) == 0 {
+		report.Status = StageStatusSkippedNoInput
+		report.Reason = "no input was produced by the preceding stages"
+
+		return discovery.Output{}, report
+	}
+
+	summary, err := pipeline.runner.Run(
+		ctx,
+		inputs,
+		[]discovery.Engine{current.engine},
+		pipeline.configs,
+	)
+	if len(summary.Engines) == 0 {
+		report.Status = StageStatusError
+		report.Reason = "runner returned no engine report"
+		if err != nil {
+			report.Reason = err.Error()
+		}
+
+		return discovery.Output{}, report
+	}
+
+	engineReport := summary.Engines[0]
+	report.Status = stageStatusFrom(engineReport.Status)
+	report.Reason = engineReport.Reason
+	report.Duration = engineReport.Duration
+	if report.Status != StageStatusOK {
+		return discovery.Output{}, report
+	}
+
+	report.Assets = len(summary.Output.Assets)
+	report.Services = len(summary.Output.Services)
+	report.Findings = len(summary.Output.Findings)
+	report.Relationships = len(summary.Output.Relationships)
+
+	return summary.Output, report
+}
+
+func (pipeline *Pipeline) finish(result Result) Result {
+	result.FinishedAt = pipeline.now()
+	result.Duration = result.FinishedAt.Sub(result.StartedAt)
+
+	return result
+}
+
+// Stage input selection. Each function reads only the sets its engine can act
+// on, so a missing upstream engine degrades that stage instead of the scan.
+
+func subfinderInputs(state *runState) []string {
+	return state.hostnames.values()
+}
+
+func dnsxInputs(state *runState) []string {
+	return state.hostnames.values()
+}
+
+// naabuInputs deliberately omits DNS-resolved addresses: those hosts are
+// already reached through the hostname that resolved to them, and scanning
+// both would double the traffic sent to one host.
+func naabuInputs(state *runState) []string {
+	return union(state.hostnames.values(), state.scopes.values())
+}
+
+func httpxInputs(state *runState) []string {
+	return union(state.hostnames.values(), state.liveHosts.values(), state.ipScopes())
+}
+
+// nucleiInputs prefers the concrete URLs confirmed by the web probe and falls
+// back to bare hosts when the probe produced none, for example when httpx is
+// unavailable.
+func nucleiInputs(state *runState) []string {
+	if urls := state.urls.values(); len(urls) > 0 {
+		return urls
+	}
+
+	return union(state.hostnames.values(), state.liveHosts.values(), state.ipScopes())
+}
+
+// ipScopes returns the seed scopes that are single addresses. CIDR and ASN
+// scopes are expanded by the port scanner, not by the web probe.
+func (state *runState) ipScopes() []string {
+	addresses := make([]string, 0, len(state.scopes.ordered))
+	for _, value := range state.scopes.ordered {
+		if _, err := netip.ParseAddr(value); err == nil {
+			addresses = append(addresses, value)
+		}
+	}
+
+	return addresses
+}
+
+// Stage output absorption: engine output becomes input for a later stage only
+// after passing the authorization gate.
+
+func absorbSubfinder(pipeline *Pipeline, result *Result, state *runState, output discovery.Output) {
+	for _, asset := range output.Assets {
+		if value, ok := pipeline.admit(result, state, asset.Value); ok {
+			state.hostnames.add(value)
+		}
+	}
+}
+
+func absorbDNSX(*Pipeline, *Result, *runState, discovery.Output) {
+	// Resolved addresses enrich the graph but are not rescanned: the hostname
+	// that resolved to them already carries them into the later stages.
+}
+
+func absorbNaabu(pipeline *Pipeline, result *Result, state *runState, output discovery.Output) {
+	for _, service := range output.Services {
+		if value, ok := pipeline.admit(result, state, service.AssetValue); ok {
+			state.liveHosts.add(value)
+		}
+	}
+}
+
+func absorbHTTPX(pipeline *Pipeline, result *Result, state *runState, output discovery.Output) {
+	for _, service := range output.Services {
+		if service.HTTP == nil || service.HTTP.URL == "" {
+			continue
+		}
+		if _, ok := pipeline.admit(result, state, service.AssetValue); !ok {
+			continue
+		}
+
+		state.urls.add(service.HTTP.URL)
+	}
+}
+
+func absorbNuclei(*Pipeline, *Result, *runState, discovery.Output) {
+	// Exposure detection is the last stage; nothing consumes its output.
+}
+
+func appendOutput(result *Result, output discovery.Output) {
+	result.Assets = append(result.Assets, output.Assets...)
+	result.Services = append(result.Services, output.Services...)
+	result.Findings = append(result.Findings, output.Findings...)
+	result.Relationships = append(result.Relationships, output.Relationships...)
+}
