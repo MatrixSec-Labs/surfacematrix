@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 )
 
 // dependencies holds the collaborators the commands construct at run time.
@@ -19,12 +20,18 @@ import (
 // binary.
 type dependencies struct {
 	newPipeline func(options scan.Options) scanRunner
+	newStore    func() store.Store
 }
 
 func defaultDependencies() dependencies {
 	return dependencies{
 		newPipeline: func(options scan.Options) scanRunner {
 			return scan.New(options)
+		},
+		// The in-memory backend is the default; #17 swaps in the
+		// runtime-backed one here without the commands noticing.
+		newStore: func() store.Store {
+			return store.NewMemory(store.MemoryConfig{})
 		},
 	}
 }
