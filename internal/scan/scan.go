@@ -23,6 +23,8 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/subfinder"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 )
 
 // ErrNoTargets reports that nothing scannable remains after target validation
@@ -90,6 +92,12 @@ type Options struct {
 	Exclusions    *target.ExclusionSet
 	EngineTimeout time.Duration
 	Now           func() time.Time
+	// Feeds supplies the exploitability data used to rank findings. A nil
+	// value ranks on severity and observed exposure alone.
+	Feeds *feeds.Feeds
+	// Weights overrides the ranking weights; the zero value uses the
+	// defaults.
+	Weights prioritize.Weights
 }
 
 // Pipeline executes the scan golden path.
@@ -99,6 +107,8 @@ type Pipeline struct {
 	runner     EngineRunner
 	exclusions *target.ExclusionSet
 	now        func() time.Time
+	feeds      *feeds.Feeds
+	ranker     *prioritize.Engine
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -129,6 +139,11 @@ func New(options Options) *Pipeline {
 		runner:     runner,
 		exclusions: options.Exclusions,
 		now:        now,
+		feeds:      options.Feeds,
+		ranker: prioritize.New(prioritize.Config{
+			Feeds:   options.Feeds,
+			Weights: options.Weights,
+		}),
 	}
 }
 
@@ -330,9 +345,19 @@ func (pipeline *Pipeline) finish(result Result, unified *graph.Graph) Result {
 	unified.Derive()
 	result.Assets = unified.AssetRecords()
 	result.Services = unified.ServiceRecords()
-	result.Findings = unified.FindingRecords()
 	result.Relationships = unified.RelationshipRecords()
 	result.Graph = unified.Stats()
+
+	requested := make([]string, 0, len(result.Targets.Accepted))
+	for _, accepted := range result.Targets.Accepted {
+		requested = append(requested, accepted.Value)
+	}
+	result.Findings = pipeline.ranker.Rank(prioritize.Input{
+		Findings:        unified.FindingRecords(),
+		Services:        result.Services,
+		RequestedAssets: requested,
+	})
+	result.RankingNotes = pipeline.feeds.Notes()
 	result.FinishedAt = pipeline.now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 

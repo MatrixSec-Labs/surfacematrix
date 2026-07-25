@@ -96,6 +96,19 @@ Exploitability data (CISA KEV + FIRST EPSS) lives in a local cache:
 
 Scanning never fetches feed data — it reads the local cache and ranks without it when none is installed. `feeds update` prints every endpoint it contacts before contacting it, and discards a download that fails to parse rather than replacing a working copy.
 
+### How findings are ranked
+
+Hard rules pick the tier, so what an attacker can reach outranks what a scanner rated highest — structurally, not by weight tuning:
+
+| Tier | Rule |
+|---|---|
+| **P0** | Known exploited (CISA KEV) **and** reachable |
+| **P1** | Known exploited but unreachable, or EPSS ≥ 0.5 and reachable |
+| **P2** | EPSS ≥ 0.1, or a reachable high/critical exposure |
+| **P3** | Everything else |
+
+Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·business + 0.05·attack_path)` orders the list. Reachability is what the scan *observed* (an open port, a probed URL), not what a CVE record claims. Every factor keeps its raw evidence — KEV date, EPSS score and percentile, matched template, HTTP status — so a score can be recomputed and audited. Business criticality and attack path have no data source yet; they use documented neutral values and are marked unavailable rather than faked.
+
 Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
 
 ```bash

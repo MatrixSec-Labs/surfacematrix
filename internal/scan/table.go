@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 const emptyCell = "-"
@@ -68,6 +69,13 @@ func writeHeader(writer io.Writer, result Result, summary Summary) error {
 			"%d duplicate reports collapsed, %d relationships derived",
 			summary.DuplicatesCollapsed,
 			summary.DerivedRelationships,
+		)},
+		{"ranked", fmt.Sprintf(
+			"P0 %d, P1 %d, P2 %d, P3 %d",
+			summary.FindingsByTier[prioritize.TierP0.String()],
+			summary.FindingsByTier[prioritize.TierP1.String()],
+			summary.FindingsByTier[prioritize.TierP2.String()],
+			summary.FindingsByTier[prioritize.TierP3.String()],
 		)},
 	})
 }
@@ -179,10 +187,14 @@ func serviceRow(service graph.Service) []string {
 	return row
 }
 
+// writeFindingSection prints findings in ranked order: tier first, then score.
 func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Findings))
-	for _, record := range result.Findings {
+	for _, scored := range result.Findings {
+		record := scored.Record
 		rows = append(rows, []string{
+			scored.Risk.Tier.String(),
+			strconv.FormatFloat(scored.Risk.Score, 'f', 1, 64),
 			text(record.Finding.Severity),
 			text(string(record.Finding.Kind)),
 			text(record.Finding.AssetValue),
@@ -200,7 +212,7 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		writer,
 		fmt.Sprintf("FINDINGS (%d)", len(result.Findings)),
 		[]string{
-			"SEVERITY", "KIND", "ASSET", "PORT", "TITLE",
+			"TIER", "SCORE", "SEVERITY", "KIND", "ASSET", "PORT", "TITLE",
 			"TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES",
 		},
 		rows,

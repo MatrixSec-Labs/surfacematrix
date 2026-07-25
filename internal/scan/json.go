@@ -10,6 +10,7 @@ import (
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 // SchemaVersion identifies the layout of the JSON scan document. It is bumped
@@ -106,6 +107,29 @@ type jsonFinding struct {
 	MatchedAt    string   `json:"matched_at"`
 	Sources      []string `json:"sources"`
 	Occurrences  int      `json:"occurrences"`
+	Risk         jsonRisk `json:"risk"`
+}
+
+// jsonRisk is the explainable ranking of one finding. Factors keep their raw
+// inputs so a consumer can recompute or audit the score.
+type jsonRisk struct {
+	Tier      string       `json:"tier"`
+	Score     float64      `json:"score"`
+	KEV       bool         `json:"kev"`
+	EPSS      *float64     `json:"epss"`
+	Reachable bool         `json:"reachable"`
+	Shadow    bool         `json:"shadow_asset"`
+	Factors   []jsonFactor `json:"factors"`
+}
+
+type jsonFactor struct {
+	Name         string            `json:"name"`
+	Value        float64           `json:"value"`
+	Weight       float64           `json:"weight"`
+	Contribution float64           `json:"contribution"`
+	Available    bool              `json:"available"`
+	Basis        string            `json:"basis"`
+	Details      map[string]string `json:"details"`
 }
 
 type jsonRelationship struct {
@@ -132,17 +156,18 @@ type jsonStage struct {
 }
 
 type jsonSummary struct {
-	Assets               int      `json:"assets"`
-	Services             int      `json:"services"`
-	Findings             int      `json:"findings"`
-	Relationships        int      `json:"relationships"`
-	DuplicatesCollapsed  int      `json:"duplicates_collapsed"`
-	DerivedRelationships int      `json:"derived_relationships"`
-	StagesOK             int      `json:"stages_ok"`
-	StagesSkipped        int      `json:"stages_skipped"`
-	StagesFailed         int      `json:"stages_failed"`
-	Degraded             bool     `json:"degraded"`
-	Notes                []string `json:"notes"`
+	Assets               int            `json:"assets"`
+	Services             int            `json:"services"`
+	Findings             int            `json:"findings"`
+	Relationships        int            `json:"relationships"`
+	DuplicatesCollapsed  int            `json:"duplicates_collapsed"`
+	DerivedRelationships int            `json:"derived_relationships"`
+	FindingsByTier       map[string]int `json:"findings_by_tier"`
+	StagesOK             int            `json:"stages_ok"`
+	StagesSkipped        int            `json:"stages_skipped"`
+	StagesFailed         int            `json:"stages_failed"`
+	Degraded             bool           `json:"degraded"`
+	Notes                []string       `json:"notes"`
 }
 
 // WriteJSON renders the result as an indented JSON document terminated by a
@@ -299,9 +324,10 @@ func newJSONTLS(info *graph.TLSInfo) *jsonTLS {
 	}
 }
 
-func newJSONFindings(findings []graph.FindingRecord) []jsonFinding {
+func newJSONFindings(findings []prioritize.ScoredFinding) []jsonFinding {
 	converted := make([]jsonFinding, 0, len(findings))
-	for _, record := range findings {
+	for _, scored := range findings {
+		record := scored.Record
 		converted = append(converted, jsonFinding{
 			DedupKey:     record.DedupKey,
 			AssetValue:   record.Finding.AssetValue,
@@ -315,6 +341,41 @@ func newJSONFindings(findings []graph.FindingRecord) []jsonFinding {
 			MatchedAt:    record.Finding.MatchedAt,
 			Sources:      nonNilStrings(record.Sources),
 			Occurrences:  record.Occurrences,
+			Risk:         newJSONRisk(scored.Risk),
+		})
+	}
+
+	return converted
+}
+
+func newJSONRisk(risk prioritize.RiskScore) jsonRisk {
+	converted := jsonRisk{
+		Tier:      risk.Tier.String(),
+		Score:     risk.Score,
+		KEV:       risk.KEV,
+		Reachable: risk.Reachable,
+		Shadow:    risk.Shadow,
+		Factors:   make([]jsonFactor, 0, len(risk.Factors)),
+	}
+	if risk.HasEPSS {
+		epss := risk.EPSS
+		converted.EPSS = &epss
+	}
+
+	for _, factor := range risk.Factors {
+		details := make(map[string]string, len(factor.Details))
+		for _, detail := range factor.Details {
+			details[detail.Key] = detail.Value
+		}
+
+		converted.Factors = append(converted.Factors, jsonFactor{
+			Name:         factor.Name,
+			Value:        factor.Value,
+			Weight:       factor.Weight,
+			Contribution: factor.Contribution,
+			Available:    factor.Available,
+			Basis:        factor.Basis,
+			Details:      details,
 		})
 	}
 

@@ -239,9 +239,9 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 	if len(result.Findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(result.Findings))
 	}
-	if result.Findings[0].Finding.Title != "Exposed admin panel" {
+	if result.Findings[0].Record.Finding.Title != "Exposed admin panel" {
 		t.Errorf("finding title = %q, want %q",
-			result.Findings[0].Finding.Title, "Exposed admin panel")
+			result.Findings[0].Record.Finding.Title, "Exposed admin panel")
 	}
 	// One engine-reported edge plus the structural edges the graph derives.
 	if got := relTypesFor(result, "resolves_to"); got != 1 {
@@ -327,7 +327,7 @@ func TestRunMergesCrossEngineDuplicates(t *testing.T) {
 		t.Fatalf("findings = %d, want the cross-engine duplicate merged into 1",
 			len(result.Findings))
 	}
-	finding := result.Findings[0]
+	finding := result.Findings[0].Record
 	if finding.Occurrences != 2 {
 		t.Errorf("finding occurrences = %d, want 2", finding.Occurrences)
 	}

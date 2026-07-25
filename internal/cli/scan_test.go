@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 )
 
@@ -79,11 +81,26 @@ func completedResult() scan.Result {
 			Sources:     []string{"naabu", "httpx"},
 			Occurrences: 2,
 		}},
-		Findings: []graph.FindingRecord{{
-			Finding:     finding,
-			DedupKey:    finding.DedupKey(),
-			Sources:     []string{"nuclei"},
-			Occurrences: 1,
+		Findings: []prioritize.ScoredFinding{{
+			Record: graph.FindingRecord{
+				Finding:     finding,
+				DedupKey:    finding.DedupKey(),
+				Sources:     []string{"nuclei"},
+				Occurrences: 1,
+			},
+			Risk: prioritize.RiskScore{
+				DedupKey:  finding.DedupKey(),
+				Tier:      prioritize.TierP2,
+				Score:     58.5,
+				Reachable: true,
+				Factors: []prioritize.Factor{{
+					Name:      prioritize.FactorExploitability,
+					Value:     0.5,
+					Weight:    0.5,
+					Available: true,
+					Basis:     prioritize.BasisTemplateMatch,
+				}},
+			},
 		}},
 		Stages: []scan.StageReport{{
 			Stage:  scan.StageExposureDetection,
@@ -96,12 +113,29 @@ func completedResult() scan.Result {
 func executeScan(t *testing.T, pipeline *fakePipeline, args ...string) (string, string, error) {
 	t.Helper()
 
+	// Keep the feed lookup inside the test unless the case chose its own
+	// location, so a developer's real cache can never change a result.
+	if !mentionsFeedFlag(args) {
+		args = append(args, "--dir", t.TempDir())
+	}
+
 	var stdout, stderr bytes.Buffer
 	command := newRootCommand(&stdout, &stderr, pipeline.dependencies())
 	command.SetArgs(append([]string{"scan"}, args...))
 	err := command.Execute()
 
 	return stdout.String(), stderr.String(), err
+}
+
+func mentionsFeedFlag(args []string) bool {
+	for _, arg := range args {
+		switch arg {
+		case "--dir", "--kev-file", "--epss-file":
+			return true
+		}
+	}
+
+	return false
 }
 
 func TestScanWritesTableByDefault(t *testing.T) {
@@ -164,6 +198,58 @@ func TestScanLoadsExclusionFile(t *testing.T) {
 	}
 	if pipeline.options.Exclusions == nil {
 		t.Fatal("exclusion set was not passed to the pipeline")
+	}
+}
+
+func TestScanPassesExploitabilityFeedsToThePipeline(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, feeds.KEVFileName), []byte(kevTestFeed), 0o600); err != nil {
+		t.Fatalf("write KEV cache: %v", err)
+	}
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com", "--dir", dir); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	if pipeline.options.Feeds == nil {
+		t.Fatal("no feed set was passed to the pipeline")
+	}
+	if _, ok := pipeline.options.Feeds.KEV("CVE-2021-44228"); !ok {
+		t.Error("the cached KEV catalog did not reach the pipeline")
+	}
+}
+
+func TestScanRanksWithoutFeeds(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+
+	// An empty cache directory must not stop the scan: ranking degrades.
+	if _, _, err := executeScan(t, pipeline, "example.com", "--dir", t.TempDir()); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+	if pipeline.calls != 1 {
+		t.Errorf("pipeline runs = %d, want the scan to proceed without feeds", pipeline.calls)
+	}
+	if pipeline.options.Feeds.Available() {
+		t.Error("an empty cache reported available feeds")
+	}
+}
+
+func TestScanRejectsUnusableFeedFile(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+
+	_, _, err := executeScan(t, pipeline,
+		"example.com",
+		"--kev-file", filepath.Join(t.TempDir(), "absent.json"),
+	)
+	if err == nil {
+		t.Fatal("execute scan succeeded, want an error for a missing explicit feed file")
+	}
+	if code := ExitCode(err); code != ExitUsage {
+		t.Errorf("exit code = %d, want %d", code, ExitUsage)
+	}
+	if pipeline.calls != 0 {
+		t.Error("the scan ran despite an unusable feed file")
 	}
 }
 

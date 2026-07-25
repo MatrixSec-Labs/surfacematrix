@@ -9,6 +9,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 // Stage names identify one engine step of the golden path. They are stable
@@ -101,6 +102,7 @@ type Summary struct {
 	Relationships        int
 	DuplicatesCollapsed  int
 	DerivedRelationships int
+	FindingsByTier       map[string]int
 	StagesOK             int
 	StagesSkipped        int
 	StagesFailed         int
@@ -110,19 +112,22 @@ type Summary struct {
 
 // Result is the complete in-memory outcome of one scan. Assets, services,
 // findings and relationships come from the unified graph: deduplicated across
-// engines, each carrying the engines that reported it. Ranking is not applied
-// here — the collections keep first-seen order.
+// engines, each carrying the engines that reported it. Assets, services and
+// relationships keep first-seen order; findings are ranked by exploitability.
 type Result struct {
 	Targets       TargetReport
 	Assets        []graph.AssetRecord
 	Services      []graph.ServiceRecord
-	Findings      []graph.FindingRecord
+	Findings      []prioritize.ScoredFinding
 	Relationships []graph.RelationshipRecord
 	Graph         graph.Stats
 	Stages        []StageReport
-	StartedAt     time.Time
-	FinishedAt    time.Time
-	Duration      time.Duration
+	// RankingNotes explain what the ranking had to work without, for example
+	// a missing or stale exploitability feed.
+	RankingNotes []string
+	StartedAt    time.Time
+	FinishedAt   time.Time
+	Duration     time.Duration
 }
 
 // Summary computes the aggregate counters and the degradation notes.
@@ -137,7 +142,12 @@ func (result Result) Summary() Summary {
 			result.Graph.DuplicateFindings +
 			result.Graph.DuplicateRelationships,
 		DerivedRelationships: result.Graph.DerivedRelationships,
+		FindingsByTier:       map[string]int{},
 		Notes:                []string{},
+	}
+
+	for _, scored := range result.Findings {
+		summary.FindingsByTier[scored.Risk.Tier.String()]++
 	}
 
 	for _, stage := range result.Stages {
@@ -169,6 +179,9 @@ func (result Result) Summary() Summary {
 			excluded.Reason,
 		))
 	}
+	// Ranking without an exploitability feed still works, but the operator
+	// must know the ranking was made without it.
+	summary.Notes = append(summary.Notes, result.RankingNotes...)
 
 	return summary
 }
