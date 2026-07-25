@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
@@ -29,6 +30,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeAssetSection,
 		writeServiceSection,
 		writeFindingSection,
+		writeChangeSection,
 		writeRationaleSection,
 		writeRelationshipSection,
 		writeStageSection,
@@ -196,6 +198,7 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		rows = append(rows, []string{
 			scored.Risk.Tier.String(),
 			strconv.FormatFloat(scored.Risk.Score, 'f', 1, 64),
+			text(string(scored.Lifecycle.State)),
 			text(record.Finding.Severity),
 			text(string(record.Finding.Kind)),
 			text(record.Finding.AssetValue),
@@ -213,11 +216,98 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		writer,
 		fmt.Sprintf("FINDINGS (%d)", len(result.Findings)),
 		[]string{
-			"TIER", "SCORE", "SEVERITY", "KIND", "ASSET", "PORT", "TITLE",
-			"TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES",
+			"TIER", "SCORE", "LIFECYCLE", "SEVERITY", "KIND", "ASSET", "PORT",
+			"TITLE", "TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES",
 		},
 		rows,
 	)
+}
+
+// writeChangeSection reports what moved since the baseline. It is omitted
+// entirely when no baseline was supplied, because "nothing changed" and
+// "nothing to compare against" are different statements.
+func writeChangeSection(writer io.Writer, result Result, _ Summary) error {
+	if !result.Changes.HasBaseline {
+		return nil
+	}
+
+	title := fmt.Sprintf(
+		"CHANGES SINCE %s (new %d, regression %d, fixed %d, open %d)",
+		formatTime(result.Changes.BaselineAt),
+		result.Changes.New,
+		result.Changes.Regression,
+		result.Changes.Fixed,
+		result.Changes.Open,
+	)
+
+	rows := make([][]string, 0, len(result.Findings)+len(result.Fixed))
+	for _, scored := range result.Findings {
+		state := scored.Lifecycle.State
+		if state != lifecycle.StateNew && state != lifecycle.StateRegression {
+			continue
+		}
+
+		rows = append(rows, []string{
+			string(state),
+			scored.Risk.Tier.String(),
+			text(findingLabel(scored.Record.Finding)),
+			lifecycleDetail(scored.Lifecycle),
+		})
+	}
+	for _, entry := range result.Fixed {
+		if entry.FixedAt.Before(result.Changes.BaselineAt) {
+			// Fixed in an earlier scan and still gone: remembered so a return
+			// reads as a regression, but not re-announced as news.
+			continue
+		}
+
+		rows = append(rows, []string{
+			string(entry.State),
+			text(entry.Record.Tier),
+			text(fixedLabel(entry.Record)),
+			lifecycleDetail(entry),
+		})
+	}
+
+	return writeRows(writer, title, []string{"STATE", "TIER", "EXPOSURE", "HISTORY"}, rows)
+}
+
+func lifecycleDetail(entry lifecycle.Entry) string {
+	detail := fmt.Sprintf("first seen %s", shortDate(entry.FirstSeen))
+	if entry.TimesSeen > 1 {
+		detail += fmt.Sprintf(", seen %d times", entry.TimesSeen)
+	}
+	if entry.Regressions > 0 {
+		detail += fmt.Sprintf(", returned %d times", entry.Regressions)
+	}
+	if !entry.FixedAt.IsZero() {
+		detail += fmt.Sprintf(", fixed %s", shortDate(entry.FixedAt))
+	}
+
+	return detail
+}
+
+func fixedLabel(record lifecycle.Record) string {
+	label := record.AssetValue
+	if record.Port != 0 {
+		label += ":" + formatPort(record.Port)
+	}
+	if title := strings.TrimSpace(record.Title); title != "" {
+		label += "  " + title
+	}
+	if identifier := firstNonEmptyCell(record.CVE, record.Template); identifier != emptyCell {
+		label += "  [" + identifier + "]"
+	}
+
+	return label
+}
+
+func shortDate(value time.Time) string {
+	if value.IsZero() {
+		return emptyCell
+	}
+
+	return value.UTC().Format("2006-01-02")
 }
 
 // RationaleLimit is how many top-ranked findings get a printed rationale.

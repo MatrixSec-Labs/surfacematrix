@@ -9,6 +9,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
@@ -110,6 +111,16 @@ type Summary struct {
 	Notes                []string
 }
 
+// ScannedFinding is one exposure as this scan sees it: the merged graph
+// record, how it ranks, why it ranks there, and where it sits in its
+// lifecycle across rescans.
+type ScannedFinding struct {
+	Record      graph.FindingRecord
+	Risk        prioritize.RiskScore
+	Explanation prioritize.Explanation
+	Lifecycle   lifecycle.Entry
+}
+
 // Result is the complete in-memory outcome of one scan. Assets, services,
 // findings and relationships come from the unified graph: deduplicated across
 // engines, each carrying the engines that reported it. Assets, services and
@@ -118,10 +129,15 @@ type Result struct {
 	Targets       TargetReport
 	Assets        []graph.AssetRecord
 	Services      []graph.ServiceRecord
-	Findings      []prioritize.ScoredFinding
+	Findings      []ScannedFinding
 	Relationships []graph.RelationshipRecord
 	Graph         graph.Stats
 	Stages        []StageReport
+	// Fixed holds exposures the baseline knew that this scan did not find.
+	// It is empty when no baseline was supplied.
+	Fixed []lifecycle.Entry
+	// Changes counts what moved since the baseline.
+	Changes lifecycle.Summary
 	// RankingNotes explain what the ranking had to work without, for example
 	// a missing or stale exploitability feed.
 	RankingNotes []string

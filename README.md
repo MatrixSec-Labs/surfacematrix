@@ -82,6 +82,10 @@ go build ./cmd/surfacematrix
 ./surfacematrix scan example.com                          # human-readable tables
 ./surfacematrix scan example.com --json                   # same data as JSON
 ./surfacematrix scan example.com --exclude exclusions.txt # never-scan list
+
+# Rescan: compare against a previous scan's JSON output
+./surfacematrix scan example.com --json > scan.json
+./surfacematrix scan example.com --baseline scan.json     # new / regression / fixed
 ```
 
 Exit codes: `0` scan completed (possibly degraded) · `1` invalid input (unparsable target, unusable exclusion file, everything excluded) · `2` scan aborted or no engine available.
@@ -108,6 +112,12 @@ Hard rules pick the tier, so what an attacker can reach outranks what a scanner 
 | **P3** | Everything else |
 
 Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·business + 0.05·attack_path)` orders the list. Reachability is what the scan *observed* (an open port, a probed URL), not what a CVE record claims. Business criticality and attack path have no data source yet; they use documented neutral values and are marked unavailable rather than faked.
+
+### Rescan lifecycle
+
+Pass a previous scan's JSON as `--baseline` and every exposure gets a state: **new**, **open**, **regression** (fixed, then back), or **fixed**. Alignment is by the contract `dedup_key`, so a finding whose port or template changed is honestly reported as one exposure gone and a different one appearing, not as the same thing drifting. Exposures that stay fixed are remembered in the document — that memory is the only thing that lets a later scan call a return a regression instead of announcing it as new all over again.
+
+### Why a finding ranks where it does
 
 Every finding says why it ranks where it does, generated from its factors — no model involved, so the rationale survives running without any AI or feed:
 

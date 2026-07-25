@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
@@ -81,7 +82,7 @@ func completedResult() scan.Result {
 			Sources:     []string{"naabu", "httpx"},
 			Occurrences: 2,
 		}},
-		Findings: []prioritize.ScoredFinding{{
+		Findings: []scan.ScannedFinding{{
 			Record: graph.FindingRecord{
 				Finding:     finding,
 				DedupKey:    finding.DedupKey(),
@@ -101,6 +102,7 @@ func completedResult() scan.Result {
 					Basis:     prioritize.BasisTemplateMatch,
 				}},
 			},
+			Lifecycle: lifecycle.Entry{State: lifecycle.StateOpen, TimesSeen: 2},
 		}},
 		Stages: []scan.StageReport{{
 			Stage:  scan.StageExposureDetection,
@@ -232,6 +234,68 @@ func TestScanRanksWithoutFeeds(t *testing.T) {
 	}
 	if pipeline.options.Feeds.Available() {
 		t.Error("an empty cache reported available feeds")
+	}
+}
+
+func TestScanLoadsBaseline(t *testing.T) {
+	// The baseline is a previous scan's own JSON output, which is what makes
+	// `--json > scan.json` followed by `--baseline scan.json` work.
+	previous := &fakePipeline{result: completedResult()}
+	document, _, err := executeScan(t, previous, "example.com", "--json")
+	if err != nil {
+		t.Fatalf("execute first scan: %v", err)
+	}
+
+	path := filepath.Join(t.TempDir(), "scan.json")
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	pipeline := &fakePipeline{result: completedResult()}
+	if _, _, err := executeScan(t, pipeline, "example.com", "--baseline", path); err != nil {
+		t.Fatalf("execute rescan: %v", err)
+	}
+
+	if pipeline.options.Baseline == nil {
+		t.Fatal("no baseline was passed to the pipeline")
+	}
+	if len(pipeline.options.Baseline.Entries) != 1 {
+		t.Errorf("baseline entries = %d, want the previous finding carried over",
+			len(pipeline.options.Baseline.Entries))
+	}
+}
+
+func TestScanRejectsUnusableBaseline(t *testing.T) {
+	directory := t.TempDir()
+	malformed := filepath.Join(directory, "malformed.json")
+	if err := os.WriteFile(malformed, []byte("{ truncated"), 0o600); err != nil {
+		t.Fatalf("write baseline: %v", err)
+	}
+
+	testCases := []struct {
+		name string
+		path string
+	}{
+		{name: "missing file", path: filepath.Join(directory, "absent.json")},
+		{name: "malformed file", path: malformed},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			pipeline := &fakePipeline{result: completedResult()}
+
+			_, _, err := executeScan(t, pipeline, "example.com", "--baseline", testCase.path)
+			if err == nil {
+				t.Fatal("execute scan succeeded, want an error for an unusable baseline")
+			}
+			if code := ExitCode(err); code != ExitUsage {
+				t.Errorf("exit code = %d, want %d", code, ExitUsage)
+			}
+			// Scanning anyway would report every exposure as never seen before.
+			if pipeline.calls != 0 {
+				t.Error("the scan ran despite an unusable baseline")
+			}
+		})
 	}
 }
 
