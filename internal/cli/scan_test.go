@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +24,13 @@ import (
 // fakePipeline records what the command asked for and replays a canned result,
 // so the CLI is tested without engines, network access or a real scan.
 type fakePipeline struct {
-	result  scan.Result
-	err     error
-	options scan.Options
-	backend store.Store
-	targets []string
-	calls   int
+	result      scan.Result
+	err         error
+	options     scan.Options
+	backend     store.Store
+	storeConfig storeConfig
+	targets     []string
+	calls       int
 }
 
 func (pipeline *fakePipeline) Run(
@@ -48,12 +50,13 @@ func (pipeline *fakePipeline) dependencies() dependencies {
 
 			return pipeline
 		},
-		newStore: func() store.Store {
+		newStore: func(config storeConfig) (store.Store, error) {
+			pipeline.storeConfig = config
 			if pipeline.backend == nil {
 				pipeline.backend = store.NewMemory(store.MemoryConfig{})
 			}
 
-			return pipeline.backend
+			return pipeline.backend, nil
 		},
 	}
 }
@@ -279,6 +282,87 @@ func TestScanLoadsBaseline(t *testing.T) {
 	}
 	if len(page.Items) != 1 {
 		t.Errorf("stored findings = %d, want the previous finding seeded", len(page.Items))
+	}
+}
+
+// TestScanSelectsTheRuntimeBackend checks the one place that chooses a
+// backend: everything above it is unchanged.
+func TestScanSelectsTheRuntimeBackend(t *testing.T) {
+	t.Setenv(runtimeTokenEnv, "secret-token")
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline,
+		"example.com",
+		"--runtime-url", "https://runtime.internal:8080",
+	); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	if pipeline.storeConfig.runtimeURL != "https://runtime.internal:8080" {
+		t.Errorf("runtime URL = %q, want the flag value", pipeline.storeConfig.runtimeURL)
+	}
+	// The token comes from the environment, never from a flag.
+	if pipeline.storeConfig.runtimeToken != "secret-token" {
+		t.Errorf("runtime token = %q, want it read from %s",
+			pipeline.storeConfig.runtimeToken, runtimeTokenEnv)
+	}
+}
+
+func TestScanKeepsResultsInMemoryByDefault(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com"); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+	if pipeline.storeConfig.runtimeURL != "" {
+		t.Errorf("runtime URL = %q, want no runtime without configuration",
+			pipeline.storeConfig.runtimeURL)
+	}
+}
+
+func TestScanReportsAnUnusableStoreConfiguration(t *testing.T) {
+	// The real constructor rejects the URL; the scan must not run.
+	pipeline := &fakePipeline{result: completedResult()}
+	deps := pipeline.dependencies()
+	deps.newStore = newStore
+
+	var stdout, stderr bytes.Buffer
+	command := newRootCommand(&stdout, &stderr, deps)
+	command.SetArgs([]string{
+		"scan", "example.com",
+		"--dir", t.TempDir(),
+		"--runtime-url", "file:///etc/passwd",
+	})
+
+	err := command.Execute()
+	if err == nil {
+		t.Fatal("scan succeeded with an unusable runtime URL")
+	}
+	if code := ExitCode(err); code != ExitUsage {
+		t.Errorf("exit code = %d, want %d", code, ExitUsage)
+	}
+	if pipeline.calls != 0 {
+		t.Error("the scan ran despite an unusable store configuration")
+	}
+}
+
+func TestScanReportsAnUnreadableStoreAsNotRun(t *testing.T) {
+	pipeline := &fakePipeline{
+		result: scan.Result{},
+		err:    fmt.Errorf("%w: connection refused", scan.ErrStoreUnavailable),
+	}
+
+	_, _, err := executeScan(t, pipeline, "example.com")
+	if err == nil {
+		t.Fatal("scan succeeded with an unreadable store")
+	}
+	if code := ExitCode(err); code != ExitAborted {
+		t.Errorf("exit code = %d, want %d", code, ExitAborted)
+	}
+	// Nothing was scanned, so saying the results could not be stored would
+	// misdescribe what happened.
+	if !strings.Contains(err.Error(), "did not run") {
+		t.Errorf("error = %v, want it to say the scan did not run", err)
 	}
 }
 

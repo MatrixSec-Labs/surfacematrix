@@ -7,12 +7,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
+	runtimestore "github.com/MatrixSec-Labs/surfacematrix/internal/store/runtime"
 )
 
 // dependencies holds the collaborators the commands construct at run time.
@@ -20,7 +22,15 @@ import (
 // binary.
 type dependencies struct {
 	newPipeline func(options scan.Options) scanRunner
-	newStore    func() store.Store
+	newStore    func(config storeConfig) (store.Store, error)
+}
+
+// storeConfig selects the persistence backend. An empty runtime URL keeps the
+// in-memory backend, so SurfaceMatrix stays self-hostable with nothing else
+// running.
+type storeConfig struct {
+	runtimeURL   string
+	runtimeToken string
 }
 
 func defaultDependencies() dependencies {
@@ -28,12 +38,22 @@ func defaultDependencies() dependencies {
 		newPipeline: func(options scan.Options) scanRunner {
 			return scan.New(options)
 		},
-		// The in-memory backend is the default; #17 swaps in the
-		// runtime-backed one here without the commands noticing.
-		newStore: func() store.Store {
-			return store.NewMemory(store.MemoryConfig{})
-		},
+		newStore: newStore,
 	}
+}
+
+// newStore builds the persistence backend. This is the only place that
+// chooses one, which is what keeps the choice invisible to the pipeline, the
+// ranking and the output.
+func newStore(config storeConfig) (store.Store, error) {
+	if strings.TrimSpace(config.runtimeURL) == "" {
+		return store.NewMemory(store.MemoryConfig{}), nil
+	}
+
+	return runtimestore.New(runtimestore.Config{
+		BaseURL: config.runtimeURL,
+		Token:   config.runtimeToken,
+	})
 }
 
 // Execute runs the SurfaceMatrix command-line interface. An interrupt or

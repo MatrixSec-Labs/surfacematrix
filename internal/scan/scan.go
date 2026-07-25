@@ -12,6 +12,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -33,6 +34,11 @@ import (
 // and exclusion filtering. The returned Result still carries the target report
 // so the caller can explain the decision.
 var ErrNoTargets = errors.New("no scannable target remains after validation and exclusion filtering")
+
+// ErrStoreUnavailable reports that the store could not be read before the
+// scan started. It is distinct from a failure to write results: nothing was
+// scanned, so nothing was lost.
+var ErrStoreUnavailable = errors.New("the store could not be read")
 
 // Provenance labels for graph records that did not come from a named engine.
 const (
@@ -214,7 +220,8 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	// happens to hold.
 	baseline, err := pipeline.baselineFromStore(ctx)
 	if err != nil {
-		return pipeline.finishWithoutStore(result, unified, nil), err
+		return pipeline.finishWithoutStore(result, unified, nil),
+			fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 
 	valid, invalid := target.ParseTargets(rawTargets)

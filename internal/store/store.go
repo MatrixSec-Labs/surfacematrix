@@ -307,8 +307,47 @@ func IsInvalidRequest(err error) bool {
 	return CodeOf(err) == CodeInvalidRequest
 }
 
-// normalizeLimit applies the contract's default and maximum.
-func normalizeLimit(limit int) int {
+// ValidateAssetFilter checks a list query before it reaches a backend.
+func ValidateAssetFilter(filter AssetFilter) error {
+	if filter.Type != "" && !filter.Type.IsValid() {
+		return Errorf(
+			CodeInvalidRequest,
+			"asset type %q is not a data-model asset type",
+			filter.Type,
+		)
+	}
+
+	return nil
+}
+
+// ValidateFindingFilter checks a list query and resolves the default sort.
+func ValidateFindingFilter(filter FindingFilter) (Sort, error) {
+	order := filter.Sort
+	if order == "" {
+		order = SortScoreDesc
+	}
+	if !order.IsValid() {
+		return "", Errorf(
+			CodeInvalidRequest,
+			"sort %q is not supported (data-model v0.1.0 supports %q and %q)",
+			filter.Sort,
+			SortScoreDesc,
+			SortLastSeenDesc,
+		)
+	}
+	if filter.Status != "" && !filter.Status.IsValid() {
+		return "", Errorf(
+			CodeInvalidRequest,
+			"finding status %q is not a data-model finding status",
+			filter.Status,
+		)
+	}
+
+	return order, nil
+}
+
+// NormalizeLimit applies the contract's default and maximum.
+func NormalizeLimit(limit int) int {
 	if limit <= 0 {
 		return DefaultLimit
 	}
@@ -319,8 +358,13 @@ func normalizeLimit(limit int) int {
 	return limit
 }
 
-// validateAsset checks the required fields of an asset upsert.
-func validateAsset(asset AssetUpsert) error {
+// ValidateAsset checks the required fields of an asset upsert.
+//
+// Validation is exported so every backend rejects the same inputs with the
+// same code. A backend that let its transport decide would report a client
+// mistake as whatever the server happened to say, and the two backends would
+// drift the moment one of them was offline.
+func ValidateAsset(asset AssetUpsert) error {
 	if !asset.Type.IsValid() {
 		return Errorf(CodeInvalidRequest, "asset type %q is not a data-model asset type", asset.Type)
 	}
@@ -331,8 +375,8 @@ func validateAsset(asset AssetUpsert) error {
 	return nil
 }
 
-// validateFinding checks the required fields of a finding upsert.
-func validateFinding(finding FindingUpsert) error {
+// ValidateFinding checks the required fields of a finding upsert.
+func ValidateFinding(finding FindingUpsert) error {
 	switch {
 	case strings.TrimSpace(finding.AssetID) == "":
 		return Errorf(CodeInvalidRequest, "finding asset_id is required")
@@ -357,8 +401,8 @@ func validateFinding(finding FindingUpsert) error {
 	return nil
 }
 
-// validateEdge checks the required fields of an edge upsert.
-func validateEdge(edge EdgeUpsert) error {
+// ValidateEdge checks the required fields of an edge upsert.
+func ValidateEdge(edge EdgeUpsert) error {
 	switch {
 	case strings.TrimSpace(edge.SrcAssetID) == "":
 		return Errorf(CodeInvalidRequest, "edge src_asset_id is required")

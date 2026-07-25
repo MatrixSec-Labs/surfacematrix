@@ -117,7 +117,17 @@ Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·bu
 
 Every exposure gets a state: **new**, **open**, **regression** (fixed, then back), or **fixed**. Alignment is by the contract `dedup_key`, so a finding whose port or template changed is honestly reported as one exposure gone and a different one appearing, not as the same thing drifting. Exposures that stay fixed are remembered rather than deleted — that memory is the only thing that lets a later scan call a return a regression instead of announcing it as new all over again.
 
-History lives in the store, not in a file: the scan writes assets, services, edges and findings through a `store.Store` and reads its baseline back from it. The default backend is in-memory (so a single run needs no setup), which is why `--baseline previous.json` exists — it seeds that backend with what a persistent one would already hold. With the runtime-backed store (M3 #17) the history is simply there and no file is needed.
+History lives in the store, not in a file: the scan writes assets, services, edges and findings through a `store.Store` and reads its baseline back from it. The default backend is in-memory (so a single run needs no setup), which is why `--baseline previous.json` exists — it seeds that backend with what a persistent one would already hold.
+
+Point the scan at a self-hosted Matrix Runtime and the history is simply there:
+
+```bash
+export MATRIX_RUNTIME_URL=http://127.0.0.1:8080
+export MATRIX_RUNTIME_TOKEN=…                     # token is read from the environment only
+./surfacematrix scan example.com                  # persists, and compares against what's stored
+```
+
+Nothing else changes: the pipeline, the ranking and the output cannot tell which backend they were given, and both backends are held to the same behavioural contract suite. Without `MATRIX_RUNTIME_URL` the scan stays entirely in memory, so SurfaceMatrix remains self-hostable with nothing else running.
 
 ### Why a finding ranks where it does
 

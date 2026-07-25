@@ -17,6 +17,14 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 )
 
+// Environment variables that configure the persistence backend. The token is
+// read from the environment only: a bearer token passed as a flag would be
+// visible in the process list.
+const (
+	runtimeURLEnv   = "MATRIX_RUNTIME_URL"
+	runtimeTokenEnv = "MATRIX_RUNTIME_TOKEN"
+)
+
 // Exit codes returned by the scan command.
 const (
 	// ExitOK reports a completed scan, including a degraded one.
@@ -69,6 +77,7 @@ type scanOptions struct {
 	jsonOutput   bool
 	excludeFile  string
 	baselineFile string
+	runtimeURL   string
 	feeds        feedsOptions
 }
 
@@ -93,6 +102,11 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"including targets discovered mid-scan.\n\n" +
 			"Pass --baseline with a previous scan's --json output to report what " +
 			"is new, what came back after being fixed, and what is gone.\n\n" +
+			"Results stay in memory unless --runtime-url (or " + runtimeURLEnv + ") " +
+			"points at a Matrix Runtime, in which case assets, services, edges and " +
+			"exposures are persisted there and rescans compare against that " +
+			"history with no file needed. The token is read from " +
+			runtimeTokenEnv + ".\n\n" +
 			"Exit codes: 0 completed (possibly degraded), 1 invalid input, " +
 			"2 scan aborted or no engine available.",
 		Example: "  surfacematrix scan example.com\n" +
@@ -118,6 +132,13 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"baseline",
 		"",
 		"Path to a previous scan's --json output, to report what changed since it",
+	)
+	command.Flags().StringVar(
+		&options.runtimeURL,
+		"runtime-url",
+		os.Getenv(runtimeURLEnv),
+		"Matrix Runtime URL to persist through (default: keep results in memory; env "+
+			runtimeURLEnv+")",
 	)
 	addFeedFileFlags(command, &options.feeds)
 
@@ -154,7 +175,13 @@ func runScan(
 	// The pipeline only ever reads history from the store, so a baseline
 	// document is loaded by seeding the backend with it. With a persistent
 	// backend the history is already there and no file is needed.
-	backend := deps.newStore()
+	backend, err := deps.newStore(storeConfig{
+		runtimeURL:   options.runtimeURL,
+		runtimeToken: os.Getenv(runtimeTokenEnv),
+	})
+	if err != nil {
+		return &ExitError{Code: ExitUsage, Err: fmt.Errorf("configure the store: %w", err)}
+	}
 	if err := scan.SeedStore(command.Context(), backend, baseline); err != nil {
 		return &ExitError{Code: ExitUsage, Err: fmt.Errorf("load baseline into the store: %w", err)}
 	}
@@ -173,6 +200,12 @@ func runScan(
 	switch {
 	case errors.Is(runErr, scan.ErrNoTargets):
 		return &ExitError{Code: ExitUsage, Err: runErr}
+	case errors.Is(runErr, scan.ErrStoreUnavailable):
+		// The store is read before anything is scanned, so nothing ran and
+		// nothing was lost.
+		return &ExitError{Code: ExitAborted, Err: fmt.Errorf(
+			"the scan did not run: %w", runErr,
+		)}
 	case runErr != nil && errors.Is(runErr, context.Canceled),
 		runErr != nil && errors.Is(runErr, context.DeadlineExceeded):
 		return &ExitError{Code: ExitAborted, Err: fmt.Errorf("scan aborted: %w", runErr)}
