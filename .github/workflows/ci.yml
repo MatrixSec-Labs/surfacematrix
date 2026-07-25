@@ -42,6 +42,8 @@ jobs:
         run: go mod download
       - name: data-model conformance (memory + runtime backends)
         run: go test ./internal/store/... -run 'Conformance|VendoredVectorsArePinned' -v
+      - name: ai-gateway conformance + data-sovereignty invariants
+        run: go test ./internal/triage/ -run 'Conformance|Sovereignty|VendoredVectorsArePinned|OnlyTheAdapter' -v
 
   lint:
     runs-on: ubuntu-latest

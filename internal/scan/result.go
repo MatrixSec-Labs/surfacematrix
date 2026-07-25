@@ -11,6 +11,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // Stage names identify one engine step of the golden path. They are stable
@@ -119,6 +120,8 @@ type ScannedFinding struct {
 	Risk        prioritize.RiskScore
 	Explanation prioritize.Explanation
 	Lifecycle   lifecycle.Entry
+	// Triage is the AI verdict, nil when no model judged this finding.
+	Triage *triage.Result
 }
 
 // Result is the complete in-memory outcome of one scan. Assets, services,
@@ -138,6 +141,14 @@ type Result struct {
 	Fixed []lifecycle.Entry
 	// Changes counts what moved since the baseline.
 	Changes lifecycle.Summary
+	// Suppressed holds findings the operator asked to hide because the model
+	// was confident they are false positives. They are moved, never deleted:
+	// a wrong verdict costs a reader one extra look rather than an exposure
+	// nobody saw.
+	Suppressed []ScannedFinding
+	// Triage is what the AI layer produced, including the case where it
+	// produced nothing and why.
+	Triage triage.Outcome
 	// RankingNotes explain what the ranking had to work without, for example
 	// a missing or stale exploitability feed.
 	RankingNotes []string
@@ -198,6 +209,11 @@ func (result Result) Summary() Summary {
 	// Ranking without an exploitability feed still works, but the operator
 	// must know the ranking was made without it.
 	summary.Notes = append(summary.Notes, result.RankingNotes...)
+	// A skipped triage is reported in the same place: an operator has to be
+	// able to tell "the AI flagged nothing" from "the AI never ran".
+	if result.Triage.Skipped {
+		summary.Notes = append(summary.Notes, result.Triage.Note())
+	}
 
 	return summary
 }

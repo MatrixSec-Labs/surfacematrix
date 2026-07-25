@@ -152,6 +152,40 @@ surfacematrix scan example.com   # discover → graph → prioritized exposures
 # → open the console for the ranked "fix first" list and remediation tickets
 ```
 
+### AI triage (optional)
+
+With a self-hosted Matrix AI Gateway configured, the scan also denoises engine
+output, judges false-positive confidence, guesses asset ownership and drafts
+remediation for the top exposures:
+
+```bash
+export MATRIX_AI_URL=http://127.0.0.1:8080
+export MATRIX_AI_PROVIDER=local       # your BYO model, through the gateway
+export MATRIX_AI_MODEL=llama3.1
+export MATRIX_AI_TOKEN=…              # read from the environment only
+./surfacematrix scan example.com --drafts 10
+```
+
+Four rules the layer keeps:
+
+- **Never a vendor.** Every model call goes through the gateway, from one
+  adapter file. A test enforces that no other file imports the SDK and that
+  none reaches the network directly.
+- **Never without permission.** A public provider is refused *before* anything
+  is sent unless `MATRIX_AI_ALLOW_PUBLIC` is explicitly set, and a gateway
+  refusal is passed through — not retried, not routed to another provider.
+- **Never silently.** A verdict carries the model, the prompt version and the
+  gateway's `replay_id`; one that cannot be audited is not shown. A skip is
+  reported in the summary, so "the AI flagged nothing" and "the AI never ran"
+  never look alike.
+- **Never destructive.** Verdicts are annotation. `--min-confidence` is the
+  only thing that hides a finding, and even then it is moved to a `suppressed`
+  list rather than deleted — a model that is wrong about a real exposure must
+  not be able to remove it from your report.
+
+Without the gateway environment the scan is unchanged and says triage was
+skipped. It stays one binary either way.
+
 ## License
 
 Core: **Apache-2.0** · SDK / connectors / client libraries: **Apache-2.0**.
