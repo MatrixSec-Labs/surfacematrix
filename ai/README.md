@@ -35,27 +35,76 @@ surfacematrix scan example.com --json | surfacematrix-triage > triaged.json
 | `MATRIX_AI_TOKEN` | Bearer token, read from the environment only |
 | `MATRIX_AI_ALLOW_PUBLIC` | Explicit opt-in to public providers; anything but a clear affirmative leaves the local-only default |
 
+What leaves the process when triage runs: the finding fields declared on
+`triage.Finding` — including `asset_value` and `matched_at`, which name your
+hosts. The gateway is responsible for redaction on outbound; this layer's job
+is to keep that field list narrow and visible in one place.
+
 Nothing set means triage skips and says so. That is the supported default, not
 an error state.
 
 `--require-model` inverts it for pipelines that would rather stop than ship
 un-triaged results: the document is still written, but the exit code is 2.
 
+## Denoising
+
+With a gateway configured, findings are judged in batches: each gets a
+false-positive confidence and a duplicate flag, carrying the model, the prompt
+version and the gateway's `replay_id` so the verdict can be reviewed later.
+
+The verdict is annotation. Hiding a finding is a separate, explicit step:
+
+```bash
+surfacematrix scan example.com --json \
+  | surfacematrix-triage --min-confidence 0.8 > triaged.json
+```
+
+Even then findings are **moved**, not deleted: they land in a `suppressed`
+list in the same document, so a wrong verdict costs a reader one extra look
+rather than an exposure nobody saw.
+
+Three guards worth knowing about:
+
+- A verdict for a `dedup_key` that was not in the batch is dropped — the model
+  cannot introduce judgements about findings it was never shown.
+- A malformed reply produces no verdicts for that batch, never invented ones.
+- A public provider is refused *before* anything is sent unless
+  `MATRIX_AI_ALLOW_PUBLIC` is set, and a gateway refusal is passed through
+  rather than retried or routed to another provider.
+
+## Measuring denoising
+
+`surfacematrix_triage.metrics` measures verdicts against findings whose truth
+is known. A denoise rate on its own is gameable — suppress everything and
+"noise" goes to zero — so the measurement always reports
+**`missed_exposure_rate`**: the share of real exposures the threshold would
+have hidden. Denoising that hides a real exposure is worse than no denoising,
+so that number belongs beside any claim about noise removed.
+
+`tests/testdata/labelled_findings.json` is a **synthetic** labelled set: the
+shape mirrors nuclei output, the labels are ours. It exists to pin the
+measurement code and to serve as a regression baseline. Real numbers need
+range-verified or human-labelled data, which is not something this repository
+can produce by itself.
+
 ## Status
 
-This is the scaffolding (M4 #19): configuration, the gateway protocol, the
-triage contract, the document seam, and the degraded path — with tests. No
-model call happens yet. Gateway-backed denoising and false-positive confidence
-land with #20; ownership guessing and remediation drafting with #21.
+M4 #19 (scaffolding, degradation) and #20 (denoising, false-positive
+confidence, metrics) are in. Ownership guessing and remediation drafting land
+with #21; the ai-gateway conformance and sovereignty-invariant suite with #22.
 
 ## Development
 
 ```bash
 cd ai
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev]"   # pulls matrix-sdk from its pinned git reference
 ruff check . && ruff format --check . && mypy && pytest
 ```
+
+> **Do not `pip install matrix-sdk` by name.** PyPI carries an unrelated
+> package under that name by a different author. The dependency here is a
+> pinned git reference, and the import is verified at run time.
 
 The test fixture `tests/testdata/scan.json` is produced by the Go pipeline
 rather than written by hand, so the two sides of the document seam cannot

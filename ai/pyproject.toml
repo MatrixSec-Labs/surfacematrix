@@ -13,11 +13,20 @@ requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 authors = [{ name = "MatrixSec Labs" }]
 
-# No runtime dependencies on purpose. The gateway is reached through a
-# protocol this package defines, so the layer is installable and testable
-# before the client is wired in (M4 #20/#21), and no model vendor SDK can
-# creep in through a transitive dependency.
-dependencies = []
+# The only runtime dependency is the first-party Matrix SDK, pinned to a git
+# tag on purpose.
+#
+# It is NOT installed by name: PyPI's "matrix-sdk" is an unrelated package by
+# a different author (Matrix-AI Developers, first uploaded 2025-09-24), so a
+# plain `matrix-sdk>=0.1.0` requirement resolves to someone else's code. A
+# direct reference is the only way to say which package we mean. The import
+# is additionally verified at run time — see client.py.
+#
+# No model vendor SDK is reachable from here: matrix-sdk depends only on
+# httpx, and every model call goes through the Matrix AI Gateway.
+dependencies = [
+  "matrix-sdk @ git+https://github.com/MatrixSec-Labs/matrix-sdk@v0.1.0#subdirectory=python",
+]
 
 classifiers = [
   "License :: OSI Approved :: Apache Software License",

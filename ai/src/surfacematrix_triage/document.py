@@ -114,6 +114,49 @@ def annotate(document: dict[str, Any], outcome: TriageOutcome) -> dict[str, Any]
     return annotated
 
 
+def suppress(
+    document: dict[str, Any], outcome: TriageOutcome, threshold: float
+) -> dict[str, Any]:
+    """Move findings the model is confident are noise into a separate list.
+
+    Only ever called because the operator asked for it. Suppressed findings
+    are moved, not deleted: the evidence stays in the document, so a wrong
+    verdict costs a reader one extra look rather than an exposure they never
+    saw.
+    """
+    filtered = dict(document)
+    by_key = {
+        result.dedup_key: result
+        for result in outcome.results
+        if result.false_positive_confidence is not None
+    }
+
+    kept = []
+    suppressed = []
+    for entry in filtered.get("findings", []):
+        result = (
+            by_key.get(str(entry.get("dedup_key", "")))
+            if isinstance(entry, dict)
+            else None
+        )
+        confidence = result.false_positive_confidence if result is not None else None
+        if confidence is not None and confidence >= threshold:
+            suppressed.append(entry)
+
+            continue
+        kept.append(entry)
+
+    filtered["findings"] = kept
+    filtered["suppressed"] = suppressed
+
+    triage = dict(filtered.get("triage", {}))
+    triage["suppressed"] = len(suppressed)
+    triage["suppression_threshold"] = threshold
+    filtered["triage"] = triage
+
+    return filtered
+
+
 def _check_schema(document: dict[str, Any]) -> None:
     """Reject anything that is not a readable scan document."""
     version = document.get("schema_version")

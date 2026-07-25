@@ -12,6 +12,7 @@ plug into and the behaviour when they are absent.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Protocol
@@ -30,7 +31,6 @@ class SkipReason(StrEnum):
     PUBLIC_EGRESS_DISABLED = "public-egress-disabled"
     UNKNOWN_PROVIDER = "unknown-provider"
     GATEWAY_UNAVAILABLE = "gateway-unavailable"
-    NOT_IMPLEMENTED = "not-implemented"
 
 
 @dataclass(frozen=True)
@@ -141,12 +141,16 @@ class DisabledTriage:
         return TriageOutcome(skipped=True, skip_reason=self.reason, detail=self.detail)
 
 
-def build_triage(config: GatewayConfig) -> Triage:
+def build_triage(
+    config: GatewayConfig,
+    client_factory: Callable[[GatewayConfig], object] | None = None,
+) -> Triage:
     """Choose an implementation for the given configuration.
 
-    Until #20 and #21 land there is only one: the degraded path. Selecting it
-    here rather than at every call site means the wiring, and its tests, are
-    already in place when the gateway-backed implementation arrives.
+    Selecting here rather than at every call site keeps one answer to "is
+    triage on", and keeps the degraded path on the same code the configured
+    path falls back to. `client_factory` is injected by tests so no test
+    needs a gateway.
     """
     if not config.is_configured:
         return DisabledTriage(
@@ -154,7 +158,25 @@ def build_triage(config: GatewayConfig) -> Triage:
             detail="set " + ", ".join(config.missing()),
         )
 
-    return DisabledTriage(
-        reason=SkipReason.NOT_IMPLEMENTED,
-        detail="gateway-backed triage lands with #20 and #21",
-    )
+    # Imported here: the SDK is only needed once a gateway is configured, so
+    # an unconfigured install neither imports it nor fails without it.
+    from surfacematrix_triage.client import SDKUnavailableError, build_client
+    from surfacematrix_triage.denoise import DenoiseTriage
+    from surfacematrix_triage.gateway import GatewayClient, GatewayError
+
+    factory = client_factory or build_client
+    try:
+        client = factory(config)
+    except (SDKUnavailableError, GatewayError) as error:
+        return DisabledTriage(
+            reason=SkipReason.GATEWAY_UNAVAILABLE,
+            detail=str(error),
+        )
+
+    if not isinstance(client, GatewayClient):
+        return DisabledTriage(
+            reason=SkipReason.GATEWAY_UNAVAILABLE,
+            detail="the configured client does not implement the gateway protocol",
+        )
+
+    return DenoiseTriage(client=client, config=config)

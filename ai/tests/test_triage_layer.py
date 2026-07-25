@@ -152,13 +152,26 @@ class TestDegradation:
         assert ENV_URL in outcome.detail
         assert outcome.results == []
 
-    def test_configured_gateway_reports_not_implemented_until_20_and_21(self) -> None:
+    def test_a_configured_gateway_judges_rather_than_skipping(self) -> None:
+        # The client is injected: no test may depend on a gateway existing,
+        # and none may reach the network to find out that one does not.
+        gateway = FakeGateway(
+            response=ChatResponse(
+                provider="local",
+                model="llama3.1",
+                content='[{"dedup_key": "abc", "false_positive_confidence": 0.2}]',
+                replay_id="rpl_1",
+            )
+        )
         outcome = build_triage(
-            GatewayConfig(url="http://matrixd:8080", provider="local", model="llama3.1")
+            GatewayConfig(
+                url="http://matrixd:8080", provider="local", model="llama3.1"
+            ),
+            client_factory=lambda _: gateway,
         ).judge([Finding(dedup_key="abc")])
 
-        assert outcome.skipped
-        assert outcome.skip_reason is SkipReason.NOT_IMPLEMENTED
+        assert not outcome.skipped
+        assert outcome.results[0].replay_id == "rpl_1"
 
     def test_a_skip_is_stated_not_implied(self) -> None:
         outcome = DisabledTriage(

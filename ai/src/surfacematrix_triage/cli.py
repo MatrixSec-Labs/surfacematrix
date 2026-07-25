@@ -18,7 +18,12 @@ import sys
 from typing import IO, Any
 
 from surfacematrix_triage.config import load_config
-from surfacematrix_triage.document import DocumentError, annotate, load_findings
+from surfacematrix_triage.document import (
+    DocumentError,
+    annotate,
+    load_findings,
+    suppress,
+)
 from surfacematrix_triage.triage import build_triage
 
 # Exit codes, matching the scan command's vocabulary.
@@ -44,6 +49,17 @@ def main(argv: list[str] | None = None) -> int:
         help="scan --json document, or - for stdin (default)",
     )
     parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=None,
+        metavar="X",
+        help=(
+            "move findings the model is at least X confident are false "
+            "positives into a 'suppressed' list. Off by default: triage "
+            "annotates, and hiding an exposure stays your decision"
+        ),
+    )
+    parser.add_argument(
         "--require-model",
         action="store_true",
         help=(
@@ -65,8 +81,22 @@ def main(argv: list[str] | None = None) -> int:
 
         return EXIT_USAGE
 
+    if arguments.min_confidence is not None and not (
+        0.0 <= arguments.min_confidence <= 1.0
+    ):
+        print(
+            "surfacematrix-triage: --min-confidence must be within 0..1",
+            file=sys.stderr,
+        )
+
+        return EXIT_USAGE
+
     outcome = build_triage(load_config()).judge(findings)
-    json.dump(annotate(document, outcome), sys.stdout, indent=2, ensure_ascii=False)
+    annotated = annotate(document, outcome)
+    if arguments.min_confidence is not None:
+        annotated = suppress(annotated, outcome, arguments.min_confidence)
+
+    json.dump(annotated, sys.stdout, indent=2, ensure_ascii=False)
     sys.stdout.write("\n")
 
     if outcome.skipped:

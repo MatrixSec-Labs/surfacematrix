@@ -1,0 +1,185 @@
+{
+  "note": "Synthetic labelled fixture for measuring denoising. Shape mirrors nuclei output; labels are assigned by us, not by a model. Replace with range-verified data when available.",
+  "findings": [
+    {
+      "dedup_key": "tp-0",
+      "title": "Exposed admin panel",
+      "kind": "misconfig",
+      "severity_raw": "high",
+      "template": "exposed-panel",
+      "cve": "",
+      "asset_value": "api0.example.com",
+      "matched_at": "https://api0.example.com/",
+      "risk": {
+        "tier": "P2",
+        "score": 62.5
+      },
+      "label": "true_positive"
+    },
+    {
+      "dedup_key": "tp-1",
+      "title": "Apache Log4j2 RCE",
+      "kind": "cve",
+      "severity_raw": "critical",
+      "template": "CVE-2021-44228",
+      "cve": "CVE-2021-44228",
+      "asset_value": "api1.example.com",
+      "matched_at": "https://api1.example.com/",
+      "risk": {
+        "tier": "P2",
+        "score": 62.5
+      },
+      "label": "true_positive"
+    },
+    {
+      "dedup_key": "tp-2",
+      "title": "Default credentials",
+      "kind": "weak_cred",
+      "severity_raw": "critical",
+      "template": "default-creds",
+      "cve": "",
+      "asset_value": "api2.example.com",
+      "matched_at": "https://api2.example.com/",
+      "risk": {
+        "tier": "P2",
+        "score": 62.5
+      },
+      "label": "true_positive"
+    },
+    {
+      "dedup_key": "tp-3",
+      "title": "Exposed .git/config",
+      "kind": "leaked_secret",
+      "severity_raw": "high",
+      "template": "git-config",
+      "cve": "",
+      "asset_value": "api3.example.com",
+      "matched_at": "https://api3.example.com/",
+      "risk": {
+        "tier": "P2",
+        "score": 62.5
+      },
+      "label": "true_positive"
+    },
+    {
+      "dedup_key": "tp-4",
+      "title": "Directory listing",
+      "kind": "misconfig",
+      "severity_raw": "medium",
+      "template": "dir-listing",
+      "cve": "",
+      "asset_value": "api4.example.com",
+      "matched_at": "https://api4.example.com/",
+      "risk": {
+        "tier": "P2",
+        "score": 62.5
+      },
+      "label": "true_positive"
+    },
+    {
+      "dedup_key": "fp-0",
+      "title": "Technology detected",
+      "kind": "info",
+      "severity_raw": "info",
+      "template": "tech-detect",
+      "cve": "",
+      "asset_value": "www0.example.com",
+      "matched_at": "https://www0.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-1",
+      "title": "WAF detected",
+      "kind": "info",
+      "severity_raw": "info",
+      "template": "waf-detect",
+      "cve": "",
+      "asset_value": "www1.example.com",
+      "matched_at": "https://www1.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-2",
+      "title": "TLS issuer information",
+      "kind": "info",
+      "severity_raw": "info",
+      "template": "ssl-issuer",
+      "cve": "",
+      "asset_value": "www2.example.com",
+      "matched_at": "https://www2.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-3",
+      "title": "Missing security headers",
+      "kind": "misconfig",
+      "severity_raw": "low",
+      "template": "http-missing-security-headers",
+      "cve": "",
+      "asset_value": "www3.example.com",
+      "matched_at": "https://www3.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-4",
+      "title": "Favicon hash",
+      "kind": "info",
+      "severity_raw": "info",
+      "template": "favicon-detect",
+      "cve": "",
+      "asset_value": "www4.example.com",
+      "matched_at": "https://www4.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-5",
+      "title": "robots.txt present",
+      "kind": "info",
+      "severity_raw": "info",
+      "template": "robots-txt",
+      "cve": "",
+      "asset_value": "www5.example.com",
+      "matched_at": "https://www5.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    },
+    {
+      "dedup_key": "fp-6",
+      "title": "OPTIONS method allowed",
+      "kind": "info",
+      "severity_raw": "low",
+      "template": "options-method",
+      "cve": "",
+      "asset_value": "www6.example.com",
+      "matched_at": "https://www6.example.com/",
+      "risk": {
+        "tier": "P3",
+        "score": 21.0
+      },
+      "label": "false_positive"
+    }
+  ]
+}
