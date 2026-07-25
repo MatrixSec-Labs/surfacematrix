@@ -23,12 +23,22 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/subfinder"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 )
 
 // ErrNoTargets reports that nothing scannable remains after target validation
 // and exclusion filtering. The returned Result still carries the target report
 // so the caller can explain the decision.
 var ErrNoTargets = errors.New("no scannable target remains after validation and exclusion filtering")
+
+// Provenance labels for graph records that did not come from a named engine.
+const (
+	// SourceTarget marks the assets the operator asked to scan.
+	SourceTarget = "target"
+	// SourceUnknownEngine marks output from a stage with no engine name.
+	SourceUnknownEngine = "engine"
+)
 
 // EngineSet holds the engine implementation used by each pipeline stage. A nil
 // engine skips its stage as skipped-not-configured; a set with no engine at
@@ -82,6 +92,12 @@ type Options struct {
 	Exclusions    *target.ExclusionSet
 	EngineTimeout time.Duration
 	Now           func() time.Time
+	// Feeds supplies the exploitability data used to rank findings. A nil
+	// value ranks on severity and observed exposure alone.
+	Feeds *feeds.Feeds
+	// Weights overrides the ranking weights; the zero value uses the
+	// defaults.
+	Weights prioritize.Weights
 }
 
 // Pipeline executes the scan golden path.
@@ -91,6 +107,8 @@ type Pipeline struct {
 	runner     EngineRunner
 	exclusions *target.ExclusionSet
 	now        func() time.Time
+	feeds      *feeds.Feeds
+	ranker     *prioritize.Engine
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -121,6 +139,11 @@ func New(options Options) *Pipeline {
 		runner:     runner,
 		exclusions: options.Exclusions,
 		now:        now,
+		feeds:      options.Feeds,
+		ranker: prioritize.New(prioritize.Config{
+			Feeds:   options.Feeds,
+			Weights: options.Weights,
+		}),
 	}
 }
 
@@ -172,6 +195,7 @@ func goldenPath(engines EngineSet) []stage {
 func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result, error) {
 	result := Result{StartedAt: pipeline.now()}
 	result.Targets.Requested = append([]string(nil), rawTargets...)
+	unified := graph.New()
 
 	valid, invalid := target.ParseTargets(rawTargets)
 	filtered := target.Filter(valid, pipeline.exclusions)
@@ -180,19 +204,19 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	result.Targets.Invalid = append(invalid, filtered.Invalid...)
 
 	if len(filtered.Accepted) == 0 {
-		return pipeline.finish(result), ErrNoTargets
+		return pipeline.finish(result, unified), ErrNoTargets
 	}
 
 	state := newRunState()
-	pipeline.seed(&result, state)
+	pipeline.seed(&result, state, unified)
 
 	for _, current := range goldenPath(pipeline.engines) {
 		if err := ctx.Err(); err != nil {
-			return pipeline.finish(result), err
+			return pipeline.finish(result, unified), err
 		}
 
 		output, report := pipeline.runStage(ctx, current, current.inputs(state))
-		appendOutput(&result, output)
+		mergeOutput(unified, report.Engine, output)
 		result.Stages = append(result.Stages, report)
 		if report.Status == StageStatusOK {
 			current.absorb(pipeline, &result, state, output)
@@ -200,25 +224,25 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	}
 
 	if err := ctx.Err(); err != nil {
-		return pipeline.finish(result), err
+		return pipeline.finish(result, unified), err
 	}
 
-	return pipeline.finish(result), nil
+	return pipeline.finish(result, unified), nil
 }
 
 // seed turns the accepted targets into the initial engine inputs and into the
 // first asset inventory entries. CIDR and ASN targets are scan scopes rather
 // than assets, so they seed the scope set only.
-func (pipeline *Pipeline) seed(result *Result, state *runState) {
+func (pipeline *Pipeline) seed(result *Result, state *runState, unified *graph.Graph) {
 	for _, accepted := range result.Targets.Accepted {
 		switch accepted.Kind {
 		case target.KindDomain, target.KindSubdomain:
 			if state.hostnames.add(accepted.Value) {
-				result.Assets = append(result.Assets, graph.Asset{Value: accepted.Value})
+				unified.AddAsset(SourceTarget, graph.Asset{Value: accepted.Value})
 			}
 		case target.KindIP:
 			if state.scopes.add(accepted.Value) {
-				result.Assets = append(result.Assets, graph.Asset{Value: accepted.Value})
+				unified.AddAsset(SourceTarget, graph.Asset{Value: accepted.Value})
 			}
 		case target.KindCIDR, target.KindASN:
 			state.scopes.add(accepted.Value)
@@ -314,7 +338,26 @@ func (pipeline *Pipeline) runStage(
 	return summary.Output, report
 }
 
-func (pipeline *Pipeline) finish(result Result) Result {
+// finish derives the structural edges and reads the merged graph into the
+// result. Deriving here rather than per stage keeps the edges consistent with
+// everything the scan actually collected, including a partial scan.
+func (pipeline *Pipeline) finish(result Result, unified *graph.Graph) Result {
+	unified.Derive()
+	result.Assets = unified.AssetRecords()
+	result.Services = unified.ServiceRecords()
+	result.Relationships = unified.RelationshipRecords()
+	result.Graph = unified.Stats()
+
+	requested := make([]string, 0, len(result.Targets.Accepted))
+	for _, accepted := range result.Targets.Accepted {
+		requested = append(requested, accepted.Value)
+	}
+	result.Findings = pipeline.ranker.Rank(prioritize.Input{
+		Findings:        unified.FindingRecords(),
+		Services:        result.Services,
+		RequestedAssets: requested,
+	})
+	result.RankingNotes = pipeline.feeds.Notes()
 	result.FinishedAt = pipeline.now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 
@@ -408,9 +451,25 @@ func absorbNuclei(*Pipeline, *Result, *runState, discovery.Output) {
 	// Exposure detection is the last stage; nothing consumes its output.
 }
 
-func appendOutput(result *Result, output discovery.Output) {
-	result.Assets = append(result.Assets, output.Assets...)
-	result.Services = append(result.Services, output.Services...)
-	result.Findings = append(result.Findings, output.Findings...)
-	result.Relationships = append(result.Relationships, output.Relationships...)
+// mergeOutput folds one stage's output into the unified graph, attributing
+// every record to the engine that produced it so the merge can report which
+// engines saw the same asset, service or exposure.
+func mergeOutput(unified *graph.Graph, engine string, output discovery.Output) {
+	source := engine
+	if source == "" {
+		source = SourceUnknownEngine
+	}
+
+	for _, asset := range output.Assets {
+		unified.AddAsset(source, asset)
+	}
+	for _, service := range output.Services {
+		unified.AddService(source, service)
+	}
+	for _, finding := range output.Findings {
+		unified.AddFinding(source, finding)
+	}
+	for _, relationship := range output.Relationships {
+		unified.AddRelationship(source, relationship)
+	}
 }

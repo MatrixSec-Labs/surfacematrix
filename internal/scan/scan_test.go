@@ -239,11 +239,21 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 	if len(result.Findings) != 1 {
 		t.Fatalf("findings = %d, want 1", len(result.Findings))
 	}
-	if result.Findings[0].Title != "Exposed admin panel" {
-		t.Errorf("finding title = %q, want %q", result.Findings[0].Title, "Exposed admin panel")
+	if result.Findings[0].Record.Finding.Title != "Exposed admin panel" {
+		t.Errorf("finding title = %q, want %q",
+			result.Findings[0].Record.Finding.Title, "Exposed admin panel")
 	}
-	if len(result.Relationships) != 1 {
-		t.Errorf("relationships = %d, want 1", len(result.Relationships))
+	// One engine-reported edge plus the structural edges the graph derives.
+	if got := relTypesFor(result, "resolves_to"); got != 1 {
+		t.Errorf("resolves_to edges = %d, want the dnsx edge kept", got)
+	}
+	for _, relType := range []string{"subdomain_of", "runs_service", "exposes"} {
+		if relTypesFor(result, relType) == 0 {
+			t.Errorf("no %s edge was derived from the scan result", relType)
+		}
+	}
+	if result.Graph.DerivedRelationships == 0 {
+		t.Error("graph stats report no derived relationships")
 	}
 
 	summary := result.Summary()
@@ -258,6 +268,78 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 	}
 	if result.Duration <= 0 {
 		t.Errorf("duration = %s, want a positive duration", result.Duration)
+	}
+}
+
+func TestRunMergesCrossEngineDuplicates(t *testing.T) {
+	runner := goldenPathRunner()
+	// The port scanner and the web probe both report 443 on the same host...
+	runner.summaries[fakeNaabu.Name()] = okSummary(fakeNaabu, discovery.Output{
+		Services: []graph.Service{
+			{AssetValue: "api.example.com", Protocol: "tcp", Port: 443},
+			{AssetValue: "API.example.com", Protocol: "TCP", Port: 443},
+		},
+	})
+	// ...and two stages report the same exposure with different detail.
+	duplicate := graph.Finding{
+		AssetValue: "api.example.com",
+		Kind:       graph.FindingKindMisconfig,
+		Template:   "exposed-panel",
+		Port:       443,
+		Severity:   "high",
+	}
+	runner.summaries[fakeHTTPX.Name()] = okSummary(fakeHTTPX, discovery.Output{
+		Services: []graph.Service{{
+			AssetValue: "api.example.com",
+			Protocol:   "tcp",
+			Port:       443,
+			HTTP: &graph.HTTPInfo{
+				Scheme: "https",
+				URL:    "https://api.example.com",
+			},
+		}},
+		Findings: []graph.Finding{duplicate},
+	})
+
+	pipeline := New(Options{Engines: fakeEngineSet(), Runner: runner, Now: steppingClock()})
+	result, err := pipeline.Run(context.Background(), []string{"example.com"})
+	if err != nil {
+		t.Fatalf("run pipeline: %v", err)
+	}
+
+	// Three service reports of one asset/protocol/port become one service that
+	// carries the web metadata.
+	if len(result.Services) != 1 {
+		t.Fatalf("services = %d, want the duplicate reports merged into 1: %+v",
+			len(result.Services), result.Services)
+	}
+	service := result.Services[0]
+	if service.Service.HTTP == nil || service.Service.HTTP.URL != "https://api.example.com" {
+		t.Errorf("merged service lost the web metadata: %+v", service.Service)
+	}
+	if got := strings.Join(service.Sources, ","); got != "naabu,httpx" {
+		t.Errorf("service sources = %q, want both engines", got)
+	}
+
+	// The same exposure reported by two engines is one finding with both
+	// sources on it.
+	if len(result.Findings) != 1 {
+		t.Fatalf("findings = %d, want the cross-engine duplicate merged into 1",
+			len(result.Findings))
+	}
+	finding := result.Findings[0].Record
+	if finding.Occurrences != 2 {
+		t.Errorf("finding occurrences = %d, want 2", finding.Occurrences)
+	}
+	if got := strings.Join(finding.Sources, ","); got != "httpx,nuclei" {
+		t.Errorf("finding sources = %q, want both reporting engines", got)
+	}
+	if finding.Finding.Title != "Exposed admin panel" {
+		t.Errorf("merged finding lost the title contributed by nuclei: %+v", finding.Finding)
+	}
+
+	if result.Summary().DuplicatesCollapsed == 0 {
+		t.Error("summary does not report the collapsed duplicates")
 	}
 }
 
@@ -571,10 +653,21 @@ func TestNewUsesDefaultEngines(t *testing.T) {
 	}
 }
 
-func assetValues(assets []graph.Asset) []string {
+func relTypesFor(result Result, relType string) int {
+	count := 0
+	for _, record := range result.Relationships {
+		if string(record.Relationship.RelType) == relType {
+			count++
+		}
+	}
+
+	return count
+}
+
+func assetValues(assets []graph.AssetRecord) []string {
 	values := make([]string, 0, len(assets))
-	for _, asset := range assets {
-		values = append(values, asset.Value)
+	for _, record := range assets {
+		values = append(values, record.Asset.Value)
 	}
 
 	return values

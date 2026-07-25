@@ -113,6 +113,68 @@ func TestWriteJSONDocumentShape(t *testing.T) {
 		t.Errorf("dedup_key = %v, want the contract dedup key %s", finding["dedup_key"], wantKey)
 	}
 
+	// Each finding carries its ranking and the raw factor evidence behind it.
+	risk, ok := finding["risk"].(map[string]any)
+	if !ok {
+		t.Fatalf("finding is missing its risk object: %v", finding)
+	}
+	if risk["tier"] != "P2" {
+		t.Errorf("tier = %v, want P2 for a reachable high-severity exposure", risk["tier"])
+	}
+	if score, _ := risk["score"].(float64); score <= 0 {
+		t.Errorf("score = %v, want a positive score", risk["score"])
+	}
+	if risk["reachable"] != true {
+		t.Errorf("reachable = %v, want true", risk["reachable"])
+	}
+	if risk["epss"] != nil {
+		t.Errorf("epss = %v, want null without a feed", risk["epss"])
+	}
+	factors, _ := risk["factors"].([]any)
+	if len(factors) != 4 {
+		t.Fatalf("factors = %d, want the four contract factors", len(factors))
+	}
+	exploitability, _ := factors[0].(map[string]any)
+	if exploitability["name"] != "exploitability" || exploitability["basis"] != "template-match" {
+		t.Errorf("first factor = %v, want the exploitability basis recorded", exploitability)
+	}
+	if details, _ := exploitability["details"].(map[string]any); details["template"] != "exposed-panel" {
+		t.Errorf("factor details = %v, want the raw evidence preserved",
+			exploitability["details"])
+	}
+
+	// The rationale travels with the finding, for every finding.
+	explanation, ok := risk["explanation"].(map[string]any)
+	if !ok {
+		t.Fatalf("finding is missing its explanation: %v", risk)
+	}
+	headline, _ := explanation["headline"].(string)
+	if !strings.HasPrefix(headline, "P2 ") {
+		t.Errorf("headline = %q, want it to open with the tier", headline)
+	}
+	// Four scored factors plus the shadow note: the finding sits on a
+	// subdomain the scan discovered rather than one the operator requested.
+	reasons, _ := explanation["reasons"].([]any)
+	if len(reasons) != 5 {
+		t.Fatalf("reasons = %d, want one per factor plus the shadow note", len(reasons))
+	}
+	note, _ := reasons[len(reasons)-1].(map[string]any)
+	if note["code"] != "shadow-asset" || note["scored"] != false {
+		t.Errorf("last reason = %v, want the unscored shadow note", note)
+	}
+	firstReason, _ := reasons[0].(map[string]any)
+	for _, key := range []string{"code", "factor", "text", "value", "contribution", "scored"} {
+		if _, ok := firstReason[key]; !ok {
+			t.Errorf("reason is missing %q: %v", key, firstReason)
+		}
+	}
+
+	summary, _ := document["summary"].(map[string]any)
+	byTier, _ := summary["findings_by_tier"].(map[string]any)
+	if byTier["P2"] != float64(1) {
+		t.Errorf("findings_by_tier = %v, want one P2 finding", byTier)
+	}
+
 	services, _ := document["services"].([]any)
 	if len(services) != 2 {
 		t.Fatalf("services = %d, want 2", len(services))
@@ -172,7 +234,8 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 	rendered := buffer.String()
 	for _, want := range []string{
 		"SCAN", "TARGETS (1)", "ASSETS (4)", "SERVICES (2)",
-		"FINDINGS (1)", "RELATIONSHIPS (1)", "STAGES (5)", "NOTES (0)",
+		"FINDINGS (1)", "WHY THESE RANK FIRST (1)",
+		"RELATIONSHIPS (7)", "STAGES (5)", "NOTES (",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing section %q:\n%s", want, rendered)
@@ -181,8 +244,13 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 	for _, want := range []string{
 		"example.com", "api.example.com", "93.184.216.34", "8080",
 		"https://api.example.com", "Exposed admin panel", "exposed-panel",
-		"high", "misconfig", "resolves_to", "nginx", "CN=Example CA",
+		"high", "misconfig", "nginx", "CN=Example CA",
 		"subdomain-enumeration", "exposure-detection",
+		// Engine-reported and derived edges are both shown, and labelled.
+		"resolves_to", "subdomain_of", "runs_service", "presents_cert", "exposes",
+		"derived", "duplicate reports collapsed",
+		// Ranked output and the reason the ranking had no feed data.
+		"TIER", "SCORE", "P2", "kev feed unavailable",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing value %q:\n%s", want, rendered)
@@ -234,6 +302,18 @@ func TestOutputFormatsAgree(t *testing.T) {
 			}
 		}
 	}
+	// The rationale is the same text in both formats, headline and every line.
+	for _, finding := range document.Findings {
+		if !strings.Contains(rendered, finding.Risk.Explanation.Headline) {
+			t.Errorf("table is missing the rationale headline %q",
+				finding.Risk.Explanation.Headline)
+		}
+		for _, reason := range finding.Risk.Explanation.Reasons {
+			if !strings.Contains(rendered, reason.Text) {
+				t.Errorf("table is missing the rationale line %q", reason.Text)
+			}
+		}
+	}
 	for _, relationship := range document.Relationships {
 		if !strings.Contains(rendered, relationship.RelType) {
 			t.Errorf("table is missing relationship type %q", relationship.RelType)
@@ -271,7 +351,7 @@ func TestWriteTableReportsDegradation(t *testing.T) {
 	for _, want := range []string{
 		"degraded (4/5 stages ran)",
 		"skipped-missing-binary",
-		"NOTES (1)",
+		"NOTES (",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing %q:\n%s", want, rendered)

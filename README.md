@@ -70,7 +70,7 @@ SurfaceMatrix runs fully standalone. When you later adopt other MatrixSec Labs p
 
 ## Quick start
 
-Works today — the scan pipeline orchestrates the ProjectDiscovery engines end to end and prints what it found:
+Works today — the scan pipeline orchestrates the ProjectDiscovery engines end to end, merges what they report into one exposure graph (same exposure from two engines = one finding, with both engines named), and prints it:
 
 ```bash
 go build ./cmd/surfacematrix
@@ -85,6 +85,41 @@ go build ./cmd/surfacematrix
 ```
 
 Exit codes: `0` scan completed (possibly degraded) · `1` invalid input (unparsable target, unusable exclusion file, everything excluded) · `2` scan aborted or no engine available.
+
+Exploitability data (CISA KEV + FIRST EPSS) lives in a local cache:
+
+```bash
+./surfacematrix feeds status                        # what's installed, how old
+./surfacematrix feeds update                        # the ONLY outbound command
+./surfacematrix feeds update --kev-url https://mirror.internal/kev.json  # or your mirror
+```
+
+Scanning never fetches feed data — it reads the local cache and ranks without it when none is installed. `feeds update` prints every endpoint it contacts before contacting it, and discards a download that fails to parse rather than replacing a working copy.
+
+### How findings are ranked
+
+Hard rules pick the tier, so what an attacker can reach outranks what a scanner rated highest — structurally, not by weight tuning:
+
+| Tier | Rule |
+|---|---|
+| **P0** | Known exploited (CISA KEV) **and** reachable |
+| **P1** | Known exploited but unreachable, or EPSS ≥ 0.5 and reachable |
+| **P2** | EPSS ≥ 0.1, or a reachable high/critical exposure |
+| **P3** | Everything else |
+
+Inside a tier, `score = 100 × (0.50·exploitability + 0.30·exposure + 0.15·business + 0.05·attack_path)` orders the list. Reachability is what the scan *observed* (an open port, a probed URL), not what a CVE record claims. Business criticality and attack path have no data source yet; they use documented neutral values and are marked unavailable rather than faked.
+
+Every finding says why it ranks where it does, generated from its factors — no model involved, so the rationale survives running without any AI or feed:
+
+```
+WHY THESE RANK FIRST (2)
+  1. P0 · 87.5 — known exploited in the wild, and reachable
+     api.example.com:443  Apache Log4j2 RCE  [CVE-2021-44228]
+       exploitability        +50.0  listed in the CISA known-exploited catalog, added 2021-12-10, with known ransomware campaign use
+       exposure              +30.0  reachable over the web on api.example.com:443/tcp (HTTP 200)
+       business criticality   +7.5  no business context yet: scored at the neutral default 0.50
+       attack path            +0.0  no attack-path analysis yet: contributes nothing to the score
+```
 
 Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
 

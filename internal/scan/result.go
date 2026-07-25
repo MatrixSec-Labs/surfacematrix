@@ -9,6 +9,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 // Stage names identify one engine step of the golden path. They are stable
@@ -95,30 +96,38 @@ type TargetReport struct {
 
 // Summary is the aggregate view rendered at the top of both output formats.
 type Summary struct {
-	Assets        int
-	Services      int
-	Findings      int
-	Relationships int
-	StagesOK      int
-	StagesSkipped int
-	StagesFailed  int
-	Degraded      bool
-	Notes         []string
+	Assets               int
+	Services             int
+	Findings             int
+	Relationships        int
+	DuplicatesCollapsed  int
+	DerivedRelationships int
+	FindingsByTier       map[string]int
+	StagesOK             int
+	StagesSkipped        int
+	StagesFailed         int
+	Degraded             bool
+	Notes                []string
 }
 
 // Result is the complete in-memory outcome of one scan. Assets, services,
-// findings and relationships are concatenated in stage order and are
-// deliberately neither merged nor sorted: deduplication and ranking are M2.
+// findings and relationships come from the unified graph: deduplicated across
+// engines, each carrying the engines that reported it. Assets, services and
+// relationships keep first-seen order; findings are ranked by exploitability.
 type Result struct {
 	Targets       TargetReport
-	Assets        []graph.Asset
-	Services      []graph.Service
-	Findings      []graph.Finding
-	Relationships []graph.AssetRelationship
+	Assets        []graph.AssetRecord
+	Services      []graph.ServiceRecord
+	Findings      []prioritize.ScoredFinding
+	Relationships []graph.RelationshipRecord
+	Graph         graph.Stats
 	Stages        []StageReport
-	StartedAt     time.Time
-	FinishedAt    time.Time
-	Duration      time.Duration
+	// RankingNotes explain what the ranking had to work without, for example
+	// a missing or stale exploitability feed.
+	RankingNotes []string
+	StartedAt    time.Time
+	FinishedAt   time.Time
+	Duration     time.Duration
 }
 
 // Summary computes the aggregate counters and the degradation notes.
@@ -128,7 +137,17 @@ func (result Result) Summary() Summary {
 		Services:      len(result.Services),
 		Findings:      len(result.Findings),
 		Relationships: len(result.Relationships),
-		Notes:         []string{},
+		DuplicatesCollapsed: result.Graph.DuplicateAssets +
+			result.Graph.DuplicateServices +
+			result.Graph.DuplicateFindings +
+			result.Graph.DuplicateRelationships,
+		DerivedRelationships: result.Graph.DerivedRelationships,
+		FindingsByTier:       map[string]int{},
+		Notes:                []string{},
+	}
+
+	for _, scored := range result.Findings {
+		summary.FindingsByTier[scored.Risk.Tier.String()]++
 	}
 
 	for _, stage := range result.Stages {
@@ -160,6 +179,9 @@ func (result Result) Summary() Summary {
 			excluded.Reason,
 		))
 	}
+	// Ranking without an exploitability feed still works, but the operator
+	// must know the ranking was made without it.
+	summary.Notes = append(summary.Notes, result.RankingNotes...)
 
 	return summary
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 )
 
 const emptyCell = "-"
@@ -28,6 +29,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeAssetSection,
 		writeServiceSection,
 		writeFindingSection,
+		writeRationaleSection,
 		writeRelationshipSection,
 		writeStageSection,
 		writeNoteSection,
@@ -63,6 +65,18 @@ func writeHeader(writer io.Writer, result Result, summary Summary) error {
 			summary.Services,
 			summary.Findings,
 			summary.Relationships,
+		)},
+		{"merged", fmt.Sprintf(
+			"%d duplicate reports collapsed, %d relationships derived",
+			summary.DuplicatesCollapsed,
+			summary.DerivedRelationships,
+		)},
+		{"ranked", fmt.Sprintf(
+			"P0 %d, P1 %d, P2 %d, P3 %d",
+			summary.FindingsByTier[prioritize.TierP0.String()],
+			summary.FindingsByTier[prioritize.TierP1.String()],
+			summary.FindingsByTier[prioritize.TierP2.String()],
+			summary.FindingsByTier[prioritize.TierP3.String()],
 		)},
 	})
 }
@@ -108,22 +122,25 @@ func writeTargetSection(writer io.Writer, result Result, _ Summary) error {
 
 func writeAssetSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Assets))
-	for _, asset := range result.Assets {
-		rows = append(rows, []string{text(asset.Value)})
+	for _, record := range result.Assets {
+		rows = append(rows, []string{
+			text(record.Asset.Value),
+			sourcesCell(record.Sources),
+		})
 	}
 
 	return writeRows(
 		writer,
 		fmt.Sprintf("ASSETS (%d)", len(result.Assets)),
-		[]string{"VALUE"},
+		[]string{"VALUE", "SOURCES"},
 		rows,
 	)
 }
 
 func writeServiceSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Services))
-	for _, service := range result.Services {
-		rows = append(rows, serviceRow(service))
+	for _, record := range result.Services {
+		rows = append(rows, append(serviceRow(record.Service), sourcesCell(record.Sources)))
 	}
 
 	return writeRows(
@@ -131,7 +148,7 @@ func writeServiceSection(writer io.Writer, result Result, _ Summary) error {
 		fmt.Sprintf("SERVICES (%d)", len(result.Services)),
 		[]string{
 			"ASSET", "PROTOCOL", "PORT", "SCHEME", "STATUS",
-			"TITLE", "WEBSERVER", "TECHNOLOGIES", "URL", "TLS",
+			"TITLE", "WEBSERVER", "TECHNOLOGIES", "URL", "TLS", "SOURCES",
 		},
 		rows,
 	)
@@ -171,19 +188,24 @@ func serviceRow(service graph.Service) []string {
 	return row
 }
 
+// writeFindingSection prints findings in ranked order: tier first, then score.
 func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Findings))
-	for _, finding := range result.Findings {
+	for _, scored := range result.Findings {
+		record := scored.Record
 		rows = append(rows, []string{
-			text(finding.Severity),
-			text(string(finding.Kind)),
-			text(finding.AssetValue),
-			formatPort(finding.Port),
-			text(finding.Title),
-			text(finding.Template),
-			text(finding.CVE),
-			text(finding.SourceEngine),
-			text(finding.MatchedAt),
+			scored.Risk.Tier.String(),
+			strconv.FormatFloat(scored.Risk.Score, 'f', 1, 64),
+			text(record.Finding.Severity),
+			text(string(record.Finding.Kind)),
+			text(record.Finding.AssetValue),
+			formatPort(record.Finding.Port),
+			text(record.Finding.Title),
+			text(record.Finding.Template),
+			text(record.Finding.CVE),
+			text(record.Finding.SourceEngine),
+			text(record.Finding.MatchedAt),
+			sourcesCell(record.Sources),
 		})
 	}
 
@@ -191,27 +213,124 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		writer,
 		fmt.Sprintf("FINDINGS (%d)", len(result.Findings)),
 		[]string{
-			"SEVERITY", "KIND", "ASSET", "PORT", "TITLE",
-			"TEMPLATE", "CVE", "ENGINE", "MATCHED AT",
+			"TIER", "SCORE", "SEVERITY", "KIND", "ASSET", "PORT", "TITLE",
+			"TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES",
 		},
 		rows,
 	)
 }
 
+// RationaleLimit is how many top-ranked findings get a printed rationale.
+// The JSON document always carries the rationale for every finding.
+const RationaleLimit = 10
+
+// writeRationaleSection answers "why does this rank first" for the top
+// findings, using the same wording the JSON document carries.
+func writeRationaleSection(writer io.Writer, result Result, _ Summary) error {
+	shown := min(len(result.Findings), RationaleLimit)
+	title := fmt.Sprintf("WHY THESE RANK FIRST (%d)", shown)
+	if shown < len(result.Findings) {
+		title = fmt.Sprintf("WHY THESE RANK FIRST (top %d of %d)", shown, len(result.Findings))
+	}
+
+	if shown == 0 {
+		return writeRows(writer, title, nil, nil)
+	}
+
+	if _, err := fmt.Fprintf(writer, "%s\n", title); err != nil {
+		return fmt.Errorf("write scan table section %q: %w", title, err)
+	}
+
+	for index, scored := range result.Findings[:shown] {
+		finding := scored.Record.Finding
+		_, err := fmt.Fprintf(
+			writer,
+			"  %d. %s\n     %s\n",
+			index+1,
+			scored.Explanation.Headline,
+			text(findingLabel(finding)),
+		)
+		if err != nil {
+			return fmt.Errorf("write scan table section %q: %w", title, err)
+		}
+
+		table := tabwriter.NewWriter(writer, 0, 0, 2, ' ', 0)
+		for _, reason := range scored.Explanation.Reasons {
+			contribution := emptyCell
+			if reason.Scored {
+				contribution = fmt.Sprintf("%+.1f", reason.Contribution)
+			}
+
+			_, err := fmt.Fprintf(
+				table,
+				"       %s\t%s\t%s\n",
+				strings.ReplaceAll(reason.Factor, "_", " "),
+				contribution,
+				text(reason.Text),
+			)
+			if err != nil {
+				return fmt.Errorf("write scan table section %q: %w", title, err)
+			}
+		}
+		if err := table.Flush(); err != nil {
+			return fmt.Errorf("write scan table section %q: %w", title, err)
+		}
+	}
+
+	if _, err := fmt.Fprintln(writer); err != nil {
+		return fmt.Errorf("write scan table section %q: %w", title, err)
+	}
+
+	return nil
+}
+
+// findingLabel identifies a finding in one line of rationale output.
+func findingLabel(finding graph.Finding) string {
+	label := finding.AssetValue
+	if finding.Port != 0 {
+		label += ":" + formatPort(finding.Port)
+	}
+	if title := strings.TrimSpace(finding.Title); title != "" {
+		label += "  " + title
+	}
+	if identifier := firstNonEmptyCell(finding.CVE, finding.Template); identifier != emptyCell {
+		label += "  [" + identifier + "]"
+	}
+
+	return label
+}
+
+func firstNonEmptyCell(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+
+	return emptyCell
+}
+
 func writeRelationshipSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Relationships))
-	for _, relationship := range result.Relationships {
+	for _, record := range result.Relationships {
+		origin := "engine"
+		if record.Derived {
+			origin = "derived"
+		}
+
 		rows = append(rows, []string{
-			text(relationship.SourceAssetValue),
-			text(string(relationship.RelType)),
-			text(relationship.TargetAssetValue),
+			text(record.Relationship.SourceAssetValue),
+			text(string(record.Relationship.RelType)),
+			text(record.Relationship.TargetAssetValue),
+			origin,
+			sourcesCell(record.Sources),
 		})
 	}
 
 	return writeRows(
 		writer,
 		fmt.Sprintf("RELATIONSHIPS (%d)", len(result.Relationships)),
-		[]string{"SOURCE", "REL TYPE", "TARGET"},
+		[]string{"SOURCE", "REL TYPE", "TARGET", "ORIGIN", "SOURCES"},
 		rows,
 	)
 }
@@ -289,6 +408,12 @@ func writeRows(writer io.Writer, title string, header []string, rows [][]string)
 	}
 
 	return nil
+}
+
+// sourcesCell lists the engines that reported a record, which is how a reader
+// sees that two engines agreed on one merged row.
+func sourcesCell(sources []string) string {
+	return text(strings.Join(sources, ","))
 }
 
 func text(value string) string {

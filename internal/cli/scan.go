@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 )
 
@@ -66,6 +67,7 @@ type scanRunner interface {
 type scanOptions struct {
 	jsonOutput  bool
 	excludeFile string
+	feeds       feedsOptions
 }
 
 func newScanCommand(deps dependencies) *cobra.Command {
@@ -76,9 +78,14 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		Long: "Scan an authorized domain, IP address, CIDR, or ASN.\n\n" +
 			"The scan orchestrates the discovery engines stage by stage " +
 			"(subdomain enumeration, DNS resolution, port scan, web probe, " +
-			"exposure detection) and prints the assets, services, exposures " +
-			"and relationships it found. A missing engine binary degrades the " +
-			"scan instead of failing it; every skipped stage is reported.\n\n" +
+			"exposure detection), merges what they report into one exposure " +
+			"graph, and ranks the findings by how exploitable they actually " +
+			"are: a known exploited vulnerability on a reachable service " +
+			"outranks a high severity rating on something nothing can reach.\n\n" +
+			"Ranking uses the local KEV and EPSS cache (see `surfacematrix " +
+			"feeds`). Without it the scan still ranks on severity and observed " +
+			"exposure, and says so. A missing engine binary degrades the scan " +
+			"instead of failing it; every skipped stage is reported.\n\n" +
 			"Only scan assets you own or are explicitly authorized to test. " +
 			"Targets in the --exclude file are never handed to an engine, " +
 			"including targets discovered mid-scan.\n\n" +
@@ -100,6 +107,7 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"",
 		"Path to a file of targets that must never be scanned (one per line)",
 	)
+	addFeedFileFlags(command, &options.feeds)
 
 	return command
 }
@@ -115,7 +123,21 @@ func runScan(
 		return &ExitError{Code: ExitUsage, Err: err}
 	}
 
-	pipeline := deps.newPipeline(scan.Options{Exclusions: exclusions})
+	// Ranking data is read from the local cache only. A missing cache
+	// degrades the ranking; a file the operator named explicitly must work.
+	exploitability, err := feeds.Load(feeds.Config{
+		Dir:      options.feeds.dir,
+		KEVPath:  options.feeds.kevFile,
+		EPSSPath: options.feeds.epssFile,
+	})
+	if err != nil {
+		return &ExitError{Code: ExitUsage, Err: err}
+	}
+
+	pipeline := deps.newPipeline(scan.Options{
+		Exclusions: exclusions,
+		Feeds:      exploitability,
+	})
 	result, runErr := pipeline.Run(command.Context(), []string{rawTarget})
 
 	if writeErr := writeResult(command.OutOrStdout(), result, options.jsonOutput); writeErr != nil {
