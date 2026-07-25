@@ -26,6 +26,23 @@ jobs:
       - name: Test
         run: go test ./...
 
+  # The data-model conformance sequence is its own gate: it must be obvious
+  # from a red check that the contract drifted, rather than having it buried
+  # among the unit tests. It is also run by the `build` job above, so this job
+  # failing alone means the contract, not the code.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Download dependencies
+        run: go mod download
+      - name: data-model conformance (memory + runtime backends)
+        run: go test ./internal/store/... -run 'Conformance|VendoredVectorsArePinned' -v
+
   lint:
     runs-on: ubuntu-latest
     steps:
