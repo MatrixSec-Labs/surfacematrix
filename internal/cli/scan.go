@@ -15,6 +15,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // Environment variables that configure the persistence backend. The token is
@@ -74,11 +75,13 @@ type scanRunner interface {
 }
 
 type scanOptions struct {
-	jsonOutput   bool
-	excludeFile  string
-	baselineFile string
-	runtimeURL   string
-	feeds        feedsOptions
+	jsonOutput    bool
+	excludeFile   string
+	baselineFile  string
+	runtimeURL    string
+	drafts        int
+	minConfidence float64
+	feeds         feedsOptions
 }
 
 func newScanCommand(deps dependencies) *cobra.Command {
@@ -102,6 +105,12 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"including targets discovered mid-scan.\n\n" +
 			"Pass --baseline with a previous scan's --json output to report what " +
 			"is new, what came back after being fixed, and what is gone.\n\n" +
+			"AI triage runs only when " + triage.EnvURL + ", " + triage.EnvProvider +
+			" and " + triage.EnvModel + " are set, and every model call goes " +
+			"through the Matrix AI Gateway. Without them the scan is unchanged " +
+			"and says triage was skipped. Verdicts are annotation: findings are " +
+			"hidden only if you ask with --min-confidence, and even then they " +
+			"are moved to a separate list rather than dropped.\n\n" +
 			"Results stay in memory unless --runtime-url (or " + runtimeURLEnv + ") " +
 			"points at a Matrix Runtime, in which case assets, services, edges and " +
 			"exposures are persisted there and rescans compare against that " +
@@ -139,6 +148,19 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		os.Getenv(runtimeURLEnv),
 		"Matrix Runtime URL to persist through (default: keep results in memory; env "+
 			runtimeURLEnv+")",
+	)
+	command.Flags().IntVar(
+		&options.drafts,
+		"drafts",
+		10,
+		"Draft AI remediation for the N highest-ranked exposures (0 to turn drafting off)",
+	)
+	command.Flags().Float64Var(
+		&options.minConfidence,
+		"min-confidence",
+		0,
+		"Move findings the model is at least this confident are false positives into a "+
+			"separate list (0 keeps every finding, which is the default)",
 	)
 	addFeedFileFlags(command, &options.feeds)
 
@@ -186,10 +208,27 @@ func runScan(
 		return &ExitError{Code: ExitUsage, Err: fmt.Errorf("load baseline into the store: %w", err)}
 	}
 
+	if options.minConfidence < 0 || options.minConfidence > 1 {
+		return &ExitError{Code: ExitUsage, Err: errors.New(
+			"--min-confidence must be within 0..1",
+		)}
+	}
+
+	triageConfig := triage.LoadConfig()
+	triageConfig.DraftCount = options.drafts
+	if options.drafts == 0 {
+		// Zero means "off" on the command line; the layer's own zero value
+		// means "use the default", so it is translated here rather than
+		// making the flag's meaning depend on the package's.
+		triageConfig.DraftCount = -1
+	}
+
 	pipeline := deps.newPipeline(scan.Options{
-		Exclusions: exclusions,
-		Feeds:      exploitability,
-		Store:      backend,
+		Exclusions:    exclusions,
+		Feeds:         exploitability,
+		Store:         backend,
+		Triage:        deps.newTriage(triageConfig),
+		SuppressAbove: options.minConfidence,
 	})
 	result, runErr := pipeline.Run(command.Context(), []string{rawTarget})
 

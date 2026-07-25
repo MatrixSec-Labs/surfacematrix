@@ -12,6 +12,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // SchemaVersion identifies the layout of the JSON scan document. It is bumped
@@ -32,10 +33,12 @@ type jsonDocument struct {
 	Assets        []jsonAsset        `json:"assets"`
 	Services      []jsonService      `json:"services"`
 	Findings      []jsonFinding      `json:"findings"`
+	Suppressed    []jsonFinding      `json:"suppressed"`
 	Fixed         []jsonFixed        `json:"fixed"`
 	Relationships []jsonRelationship `json:"relationships"`
 	Stages        []jsonStage        `json:"stages"`
 	Changes       jsonChanges        `json:"changes"`
+	Triage        jsonTriage         `json:"triage"`
 	Summary       jsonSummary        `json:"summary"`
 }
 
@@ -66,6 +69,30 @@ type jsonChanges struct {
 	Regression  int    `json:"regression"`
 	Fixed       int    `json:"fixed"`
 	StillFixed  int    `json:"still_fixed"`
+}
+
+// jsonTriage is what the AI layer produced, including the case where it
+// produced nothing and why.
+type jsonTriage struct {
+	Ran        bool   `json:"ran"`
+	Skipped    bool   `json:"skipped"`
+	SkipReason string `json:"skip_reason"`
+	Detail     string `json:"detail"`
+	Judged     int    `json:"judged"`
+	Suppressed int    `json:"suppressed"`
+	Note       string `json:"note"`
+}
+
+// jsonVerdict is one finding's AI verdict.
+type jsonVerdict struct {
+	IsDuplicate             bool     `json:"is_duplicate"`
+	FalsePositiveConfidence *float64 `json:"false_positive_confidence"`
+	OwnershipGuess          string   `json:"ownership_guess"`
+	OwnershipConfidence     *float64 `json:"ownership_confidence"`
+	RemediationDraft        string   `json:"remediation_draft"`
+	Model                   string   `json:"model"`
+	PromptVersion           string   `json:"prompt_version"`
+	ReplayID                string   `json:"replay_id"`
 }
 
 // jsonLifecycle is where one exposure sits across rescans.
@@ -159,6 +186,8 @@ type jsonFinding struct {
 	// Lifecycle is empty-stated when the scan had no baseline to compare
 	// against.
 	Lifecycle jsonLifecycle `json:"lifecycle"`
+	// Triage is null when no model judged this finding.
+	Triage *jsonVerdict `json:"triage"`
 }
 
 // jsonRisk is the explainable ranking of one finding. Factors keep their raw
@@ -268,10 +297,12 @@ func newJSONDocument(result Result) jsonDocument {
 		Assets:        newJSONAssets(result.Assets),
 		Services:      newJSONServices(result.Services),
 		Findings:      newJSONFindings(result.Findings),
+		Suppressed:    newJSONFindings(result.Suppressed),
 		Fixed:         newJSONFixed(result.Fixed),
 		Relationships: newJSONRelationships(result.Relationships),
 		Stages:        newJSONStages(result.Stages),
 		Changes:       newJSONChanges(result.Changes),
+		Triage:        newJSONTriage(result),
 		// jsonSummary mirrors Summary field for field and adds only the JSON
 		// tags, so the conversion keeps the two in lockstep.
 		Summary: jsonSummary(summary),
@@ -415,6 +446,7 @@ func newJSONFindings(findings []ScannedFinding) []jsonFinding {
 			Occurrences:  record.Occurrences,
 			Risk:         newJSONRisk(scored.Risk, scored.Explanation),
 			Lifecycle:    newJSONLifecycle(scored.Lifecycle),
+			Triage:       newJSONVerdict(scored.Triage),
 		})
 	}
 
@@ -454,6 +486,35 @@ func newJSONRisk(risk prioritize.RiskScore, explanation prioritize.Explanation) 
 	}
 
 	return converted
+}
+
+func newJSONTriage(result Result) jsonTriage {
+	return jsonTriage{
+		Ran:        !result.Triage.Skipped,
+		Skipped:    result.Triage.Skipped,
+		SkipReason: string(result.Triage.SkipReason),
+		Detail:     result.Triage.Detail,
+		Judged:     len(result.Triage.Results),
+		Suppressed: len(result.Suppressed),
+		Note:       result.Triage.Note(),
+	}
+}
+
+func newJSONVerdict(verdict *triage.Result) *jsonVerdict {
+	if verdict == nil {
+		return nil
+	}
+
+	return &jsonVerdict{
+		IsDuplicate:             verdict.IsDuplicate,
+		FalsePositiveConfidence: verdict.FalsePositiveConfidence,
+		OwnershipGuess:          verdict.OwnershipGuess,
+		OwnershipConfidence:     verdict.OwnershipConfidence,
+		RemediationDraft:        verdict.RemediationDraft,
+		Model:                   verdict.Model,
+		PromptVersion:           verdict.PromptVersion,
+		ReplayID:                verdict.ReplayID,
+	}
 }
 
 func newJSONLifecycle(entry lifecycle.Entry) jsonLifecycle {

@@ -1,0 +1,97 @@
+{
+  "contract": "ai-gateway",
+  "version": "0.1.0",
+  "description": "Golden fixtures for the ai-gateway HTTP contract. Both matrix-runtime (server) and matrix-sdk (client) run these to prove they conform to the same wire. See ai-gateway-conformance.md.",
+  "test_config": {
+    "providers": [
+      { "name": "local", "public": false },
+      { "name": "openai", "public": true }
+    ],
+    "allow_public": false,
+    "stub_chat": { "content": "stub-reply" }
+  },
+  "match": {
+    "wildcard": "<any>",
+    "rules": "Status compared exactly. Response body is a PARTIAL DEEP MATCH: every field present in expected.body must exist and be equal in the actual body; a string equal to the wildcard means 'present, any value'; extra fields in the actual body (e.g. usage) are allowed."
+  },
+  "cases": [
+    {
+      "name": "providers_ok",
+      "request": { "method": "GET", "path": "/v1/ai/providers" },
+      "expect": {
+        "status": 200,
+        "body": {
+          "providers": [
+            { "name": "local", "public": false },
+            { "name": "openai", "public": true }
+          ]
+        }
+      }
+    },
+    {
+      "name": "chat_local_ok",
+      "request": {
+        "method": "POST",
+        "path": "/v1/ai/chat",
+        "body": {
+          "provider": "local",
+          "model": "stub",
+          "messages": [ { "role": "user", "content": "ping" } ]
+        }
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "provider": "local",
+          "model": "stub",
+          "content": "stub-reply",
+          "replay_id": "<any>"
+        }
+      }
+    },
+    {
+      "name": "chat_public_blocked",
+      "request": {
+        "method": "POST",
+        "path": "/v1/ai/chat",
+        "body": {
+          "provider": "openai",
+          "model": "gpt",
+          "messages": [ { "role": "user", "content": "ping" } ]
+        }
+      },
+      "expect": {
+        "status": 403,
+        "body": { "error": { "code": "public_egress_disabled", "message": "<any>" } }
+      }
+    },
+    {
+      "name": "chat_unknown_provider",
+      "request": {
+        "method": "POST",
+        "path": "/v1/ai/chat",
+        "body": {
+          "provider": "nope",
+          "model": "x",
+          "messages": [ { "role": "user", "content": "ping" } ]
+        }
+      },
+      "expect": {
+        "status": 404,
+        "body": { "error": { "code": "unknown_provider", "message": "<any>" } }
+      }
+    },
+    {
+      "name": "chat_missing_messages",
+      "request": {
+        "method": "POST",
+        "path": "/v1/ai/chat",
+        "body": { "provider": "local", "model": "stub" }
+      },
+      "expect": {
+        "status": 400,
+        "body": { "error": { "code": "invalid_request", "message": "<any>" } }
+      }
+    }
+  ]
+}

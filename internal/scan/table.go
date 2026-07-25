@@ -13,6 +13,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 const emptyCell = "-"
@@ -32,6 +33,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeFindingSection,
 		writeChangeSection,
 		writeRationaleSection,
+		writeTriageSection,
 		writeRelationshipSection,
 		writeStageSection,
 		writeNoteSection,
@@ -73,6 +75,7 @@ func writeHeader(writer io.Writer, result Result, summary Summary) error {
 			summary.DuplicatesCollapsed,
 			summary.DerivedRelationships,
 		)},
+		{"triaged", result.Triage.Note()},
 		{"ranked", fmt.Sprintf(
 			"P0 %d, P1 %d, P2 %d, P3 %d",
 			summary.FindingsByTier[prioritize.TierP0.String()],
@@ -209,6 +212,7 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 			text(record.Finding.SourceEngine),
 			text(record.Finding.MatchedAt),
 			sourcesCell(record.Sources),
+			triageCell(scored.Triage),
 		})
 	}
 
@@ -217,10 +221,82 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		fmt.Sprintf("FINDINGS (%d)", len(result.Findings)),
 		[]string{
 			"TIER", "SCORE", "LIFECYCLE", "SEVERITY", "KIND", "ASSET", "PORT",
-			"TITLE", "TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES",
+			"TITLE", "TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES", "AI",
 		},
 		rows,
 	)
+}
+
+// triageCell renders the AI verdict compactly: an empty cell means no model
+// judged this finding, which is different from a model finding nothing.
+func triageCell(verdict *triage.Result) string {
+	if verdict == nil {
+		return emptyCell
+	}
+
+	parts := make([]string, 0, 3)
+	if verdict.FalsePositiveConfidence != nil {
+		parts = append(parts, fmt.Sprintf("fp %.2f", *verdict.FalsePositiveConfidence))
+	}
+	if verdict.OwnershipGuess != "" {
+		parts = append(parts, "owner "+verdict.OwnershipGuess)
+	}
+	if verdict.RemediationDraft != "" {
+		parts = append(parts, "draft")
+	}
+	if len(parts) == 0 {
+		return emptyCell
+	}
+
+	return text(strings.Join(parts, "; "))
+}
+
+// writeTriageSection prints the AI layer's output: the drafts an operator
+// would act on, and anything it was asked to hide.
+func writeTriageSection(writer io.Writer, result Result, _ Summary) error {
+	if result.Triage.Skipped && len(result.Suppressed) == 0 {
+		// Nothing ran and nothing was hidden; the skip is already in NOTES.
+		return nil
+	}
+
+	title := fmt.Sprintf(
+		"AI TRIAGE (judged %d, suppressed %d)",
+		len(result.Triage.Results),
+		len(result.Suppressed),
+	)
+
+	rows := make([][]string, 0, len(result.Findings)+len(result.Suppressed))
+	for _, scored := range result.Findings {
+		if scored.Triage == nil || scored.Triage.RemediationDraft == "" {
+			continue
+		}
+		rows = append(rows, []string{
+			"draft",
+			scored.Risk.Tier.String(),
+			text(findingLabel(scored.Record.Finding)),
+			text(scored.Triage.RemediationDraft),
+			text(scored.Triage.ReplayID),
+		})
+	}
+	for _, scored := range result.Suppressed {
+		confidence := emptyCell
+		if scored.Triage != nil && scored.Triage.FalsePositiveConfidence != nil {
+			confidence = fmt.Sprintf("fp %.2f", *scored.Triage.FalsePositiveConfidence)
+		}
+		replayID := emptyCell
+		if scored.Triage != nil {
+			replayID = text(scored.Triage.ReplayID)
+		}
+		rows = append(rows, []string{
+			"suppressed",
+			scored.Risk.Tier.String(),
+			text(findingLabel(scored.Record.Finding)),
+			confidence,
+			replayID,
+		})
+	}
+
+	return writeRows(writer, title, []string{"KIND", "TIER", "EXPOSURE", "DETAIL", "REPLAY"}, rows)
 }
 
 // writeChangeSection reports what moved since the baseline. It is omitted

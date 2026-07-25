@@ -15,6 +15,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 	runtimestore "github.com/MatrixSec-Labs/surfacematrix/internal/store/runtime"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // dependencies holds the collaborators the commands construct at run time.
@@ -23,6 +24,7 @@ import (
 type dependencies struct {
 	newPipeline func(options scan.Options) scanRunner
 	newStore    func(config storeConfig) (store.Store, error)
+	newTriage   func(config triage.Config) triage.Triage
 }
 
 // storeConfig selects the persistence backend. An empty runtime URL keeps the
@@ -39,6 +41,12 @@ func defaultDependencies() dependencies {
 			return scan.New(options)
 		},
 		newStore: newStore,
+		// Unconfigured triage returns the degraded layer, so this is always
+		// safe to build: nothing reaches a model until the operator sets the
+		// gateway environment.
+		newTriage: func(config triage.Config) triage.Triage {
+			return triage.New(triage.Options{Config: config})
+		},
 	}
 }
 

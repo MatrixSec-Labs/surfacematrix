@@ -19,18 +19,20 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // fakePipeline records what the command asked for and replays a canned result,
 // so the CLI is tested without engines, network access or a real scan.
 type fakePipeline struct {
-	result      scan.Result
-	err         error
-	options     scan.Options
-	backend     store.Store
-	storeConfig storeConfig
-	targets     []string
-	calls       int
+	result       scan.Result
+	err          error
+	options      scan.Options
+	backend      store.Store
+	storeConfig  storeConfig
+	triageConfig triage.Config
+	targets      []string
+	calls        int
 }
 
 func (pipeline *fakePipeline) Run(
@@ -49,6 +51,11 @@ func (pipeline *fakePipeline) dependencies() dependencies {
 			pipeline.options = options
 
 			return pipeline
+		},
+		newTriage: func(config triage.Config) triage.Triage {
+			pipeline.triageConfig = config
+
+			return triage.Disabled{Reason: triage.SkipNotConfigured}
 		},
 		newStore: func(config storeConfig) (store.Store, error) {
 			pipeline.storeConfig = config
@@ -544,5 +551,86 @@ func TestExitCodeMapping(t *testing.T) {
 	}
 	if wrapped.Error() != context.Canceled.Error() {
 		t.Errorf("ExitError message = %q, want the cause message", wrapped.Error())
+	}
+}
+
+// TestScanTriageIsOffUnlessConfigured pins the default: no gateway
+// configured means no model call and an unchanged scan.
+func TestScanTriageIsOffUnlessConfigured(t *testing.T) {
+	t.Setenv(triage.EnvURL, "")
+	t.Setenv(triage.EnvProvider, "")
+	t.Setenv(triage.EnvModel, "")
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com"); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	if pipeline.triageConfig.IsConfigured() {
+		t.Errorf("triage config = %+v, want it unconfigured", pipeline.triageConfig)
+	}
+	if pipeline.options.SuppressAbove != 0 {
+		t.Errorf("suppress threshold = %v, want nothing hidden by default",
+			pipeline.options.SuppressAbove)
+	}
+}
+
+// TestScanTriageReadsTheGatewayEnvironment checks the operator's settings
+// reach the layer, including that the token is never a flag.
+func TestScanTriageReadsTheGatewayEnvironment(t *testing.T) {
+	t.Setenv(triage.EnvURL, "http://matrixd:8080")
+	t.Setenv(triage.EnvProvider, "local")
+	t.Setenv(triage.EnvModel, "llama3.1")
+	t.Setenv(triage.EnvToken, "secret-token")
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com", "--drafts", "3"); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	config := pipeline.triageConfig
+	if !config.IsConfigured() || config.Provider != "local" || config.Model != "llama3.1" {
+		t.Errorf("triage config = %+v, want the environment applied", config)
+	}
+	if config.Token != "secret-token" {
+		t.Errorf("token = %q, want it read from the environment", config.Token)
+	}
+	if config.DraftCount != 3 {
+		t.Errorf("draft count = %d, want the flag applied", config.DraftCount)
+	}
+	if config.AllowPublic {
+		t.Error("public egress was allowed without the opt-in")
+	}
+}
+
+func TestScanRejectsAnImpossibleConfidence(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+
+	_, _, err := executeScan(t, pipeline, "example.com", "--min-confidence", "1.5")
+	if err == nil {
+		t.Fatal("scan succeeded with an out-of-range threshold")
+	}
+	if code := ExitCode(err); code != ExitUsage {
+		t.Errorf("exit code = %d, want %d", code, ExitUsage)
+	}
+	if pipeline.calls != 0 {
+		t.Error("the scan ran despite an unusable threshold")
+	}
+}
+
+func TestScanDraftsOffTranslatesToDisabled(t *testing.T) {
+	t.Setenv(triage.EnvURL, "http://matrixd:8080")
+	t.Setenv(triage.EnvProvider, "local")
+	t.Setenv(triage.EnvModel, "llama3.1")
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com", "--drafts", "0"); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	// Zero means off on the command line; the layer's zero means "default",
+	// so the flag must not silently turn drafting on.
+	if pipeline.triageConfig.DraftCount >= 0 {
+		t.Errorf("draft count = %d, want drafting disabled", pipeline.triageConfig.DraftCount)
 	}
 }

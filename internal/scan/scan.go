@@ -28,6 +28,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
 // ErrNoTargets reports that nothing scannable remains after target validation
@@ -109,18 +110,27 @@ type Options struct {
 	// Store is the persistence backend. A nil store selects a fresh
 	// in-memory one, which keeps a single scan working with no setup.
 	Store store.Store
+	// Triage is the AI layer. A nil value means no model is configured, so
+	// findings pass through un-triaged and the summary says so.
+	Triage triage.Triage
+	// SuppressAbove moves findings the model is at least this confident are
+	// false positives into Result.Suppressed. Zero leaves every finding in
+	// place: hiding an exposure is the operator's decision, never a default.
+	SuppressAbove float64
 }
 
 // Pipeline executes the scan golden path.
 type Pipeline struct {
-	engines    EngineSet
-	configs    map[string]discovery.EngineConfig
-	runner     EngineRunner
-	exclusions *target.ExclusionSet
-	now        func() time.Time
-	feeds      *feeds.Feeds
-	ranker     *prioritize.Engine
-	store      store.Store
+	engines       EngineSet
+	configs       map[string]discovery.EngineConfig
+	runner        EngineRunner
+	exclusions    *target.ExclusionSet
+	now           func() time.Time
+	feeds         *feeds.Feeds
+	ranker        *prioritize.Engine
+	store         store.Store
+	triage        triage.Triage
+	suppressAbove float64
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -161,7 +171,9 @@ func New(options Options) *Pipeline {
 			Feeds:   options.Feeds,
 			Weights: options.Weights,
 		}),
-		store: backend,
+		store:         backend,
+		triage:        options.Triage,
+		suppressAbove: options.SuppressAbove,
 	}
 }
 
@@ -220,7 +232,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	// happens to hold.
 	baseline, err := pipeline.baselineFromStore(ctx)
 	if err != nil {
-		return pipeline.finishWithoutStore(result, unified, nil),
+		return pipeline.finishWithoutStore(ctx, result, unified, nil),
 			fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 
@@ -241,7 +253,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 
 	for _, current := range goldenPath(pipeline.engines) {
 		if err := ctx.Err(); err != nil {
-			return pipeline.finishWithoutStore(result, unified, baseline), err
+			return pipeline.finishWithoutStore(ctx, result, unified, baseline), err
 		}
 
 		output, report := pipeline.runStage(ctx, current, current.inputs(state))
@@ -253,7 +265,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	}
 
 	if err := ctx.Err(); err != nil {
-		return pipeline.finishWithoutStore(result, unified, baseline), err
+		return pipeline.finishWithoutStore(ctx, result, unified, baseline), err
 	}
 
 	return pipeline.finish(ctx, result, unified, baseline)
@@ -377,7 +389,7 @@ func (pipeline *Pipeline) finish(
 	unified *graph.Graph,
 	baseline *lifecycle.Baseline,
 ) (Result, error) {
-	finished := pipeline.finishWithoutStore(result, unified, baseline)
+	finished := pipeline.finishWithoutStore(ctx, result, unified, baseline)
 	if err := pipeline.persist(ctx, &finished); err != nil {
 		return finished, err
 	}
@@ -390,6 +402,7 @@ func (pipeline *Pipeline) finish(
 // consistent with everything the scan actually collected, including a partial
 // one. A canceled scan takes this path: a half-finished scan is not written.
 func (pipeline *Pipeline) finishWithoutStore(
+	ctx context.Context,
 	result Result,
 	unified *graph.Graph,
 	baseline *lifecycle.Baseline,
@@ -425,6 +438,7 @@ func (pipeline *Pipeline) finishWithoutStore(
 	result.Fixed = changes.Fixed
 	result.Changes = changes.Summary
 	result.RankingNotes = pipeline.feeds.Notes()
+	pipeline.applyTriage(ctx, &result)
 	result.FinishedAt = pipeline.now()
 	result.Duration = result.FinishedAt.Sub(result.StartedAt)
 
