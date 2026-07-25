@@ -95,26 +95,30 @@ type TargetReport struct {
 
 // Summary is the aggregate view rendered at the top of both output formats.
 type Summary struct {
-	Assets        int
-	Services      int
-	Findings      int
-	Relationships int
-	StagesOK      int
-	StagesSkipped int
-	StagesFailed  int
-	Degraded      bool
-	Notes         []string
+	Assets               int
+	Services             int
+	Findings             int
+	Relationships        int
+	DuplicatesCollapsed  int
+	DerivedRelationships int
+	StagesOK             int
+	StagesSkipped        int
+	StagesFailed         int
+	Degraded             bool
+	Notes                []string
 }
 
 // Result is the complete in-memory outcome of one scan. Assets, services,
-// findings and relationships are concatenated in stage order and are
-// deliberately neither merged nor sorted: deduplication and ranking are M2.
+// findings and relationships come from the unified graph: deduplicated across
+// engines, each carrying the engines that reported it. Ranking is not applied
+// here — the collections keep first-seen order.
 type Result struct {
 	Targets       TargetReport
-	Assets        []graph.Asset
-	Services      []graph.Service
-	Findings      []graph.Finding
-	Relationships []graph.AssetRelationship
+	Assets        []graph.AssetRecord
+	Services      []graph.ServiceRecord
+	Findings      []graph.FindingRecord
+	Relationships []graph.RelationshipRecord
+	Graph         graph.Stats
 	Stages        []StageReport
 	StartedAt     time.Time
 	FinishedAt    time.Time
@@ -128,7 +132,12 @@ func (result Result) Summary() Summary {
 		Services:      len(result.Services),
 		Findings:      len(result.Findings),
 		Relationships: len(result.Relationships),
-		Notes:         []string{},
+		DuplicatesCollapsed: result.Graph.DuplicateAssets +
+			result.Graph.DuplicateServices +
+			result.Graph.DuplicateFindings +
+			result.Graph.DuplicateRelationships,
+		DerivedRelationships: result.Graph.DerivedRelationships,
+		Notes:                []string{},
 	}
 
 	for _, stage := range result.Stages {

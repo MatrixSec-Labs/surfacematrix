@@ -70,7 +70,7 @@ SurfaceMatrix runs fully standalone. When you later adopt other MatrixSec Labs p
 
 ## Quick start
 
-Works today — the scan pipeline orchestrates the ProjectDiscovery engines end to end and prints what it found:
+Works today — the scan pipeline orchestrates the ProjectDiscovery engines end to end, merges what they report into one exposure graph (same exposure from two engines = one finding, with both engines named), and prints it:
 
 ```bash
 go build ./cmd/surfacematrix

@@ -61,14 +61,18 @@ type jsonInvalid struct {
 }
 
 type jsonAsset struct {
-	Value string `json:"value"`
+	Value       string   `json:"value"`
+	Sources     []string `json:"sources"`
+	Occurrences int      `json:"occurrences"`
 }
 
 type jsonService struct {
-	AssetValue string    `json:"asset_value"`
-	Protocol   string    `json:"protocol"`
-	Port       uint16    `json:"port"`
-	HTTP       *jsonHTTP `json:"http,omitempty"`
+	AssetValue  string    `json:"asset_value"`
+	Protocol    string    `json:"protocol"`
+	Port        uint16    `json:"port"`
+	HTTP        *jsonHTTP `json:"http,omitempty"`
+	Sources     []string  `json:"sources"`
+	Occurrences int       `json:"occurrences"`
 }
 
 type jsonHTTP struct {
@@ -90,22 +94,27 @@ type jsonTLS struct {
 }
 
 type jsonFinding struct {
-	DedupKey     string `json:"dedup_key"`
-	AssetValue   string `json:"asset_value"`
-	Kind         string `json:"kind"`
-	Title        string `json:"title"`
-	SeverityRaw  string `json:"severity_raw"`
-	SourceEngine string `json:"source_engine"`
-	Template     string `json:"template"`
-	CVE          string `json:"cve"`
-	Port         uint16 `json:"port"`
-	MatchedAt    string `json:"matched_at"`
+	DedupKey     string   `json:"dedup_key"`
+	AssetValue   string   `json:"asset_value"`
+	Kind         string   `json:"kind"`
+	Title        string   `json:"title"`
+	SeverityRaw  string   `json:"severity_raw"`
+	SourceEngine string   `json:"source_engine"`
+	Template     string   `json:"template"`
+	CVE          string   `json:"cve"`
+	Port         uint16   `json:"port"`
+	MatchedAt    string   `json:"matched_at"`
+	Sources      []string `json:"sources"`
+	Occurrences  int      `json:"occurrences"`
 }
 
 type jsonRelationship struct {
-	SourceAssetValue string `json:"source_asset_value"`
-	TargetAssetValue string `json:"target_asset_value"`
-	RelType          string `json:"rel_type"`
+	SourceAssetValue string   `json:"source_asset_value"`
+	TargetAssetValue string   `json:"target_asset_value"`
+	RelType          string   `json:"rel_type"`
+	Derived          bool     `json:"derived"`
+	Sources          []string `json:"sources"`
+	Occurrences      int      `json:"occurrences"`
 }
 
 type jsonStage struct {
@@ -123,15 +132,17 @@ type jsonStage struct {
 }
 
 type jsonSummary struct {
-	Assets        int      `json:"assets"`
-	Services      int      `json:"services"`
-	Findings      int      `json:"findings"`
-	Relationships int      `json:"relationships"`
-	StagesOK      int      `json:"stages_ok"`
-	StagesSkipped int      `json:"stages_skipped"`
-	StagesFailed  int      `json:"stages_failed"`
-	Degraded      bool     `json:"degraded"`
-	Notes         []string `json:"notes"`
+	Assets               int      `json:"assets"`
+	Services             int      `json:"services"`
+	Findings             int      `json:"findings"`
+	Relationships        int      `json:"relationships"`
+	DuplicatesCollapsed  int      `json:"duplicates_collapsed"`
+	DerivedRelationships int      `json:"derived_relationships"`
+	StagesOK             int      `json:"stages_ok"`
+	StagesSkipped        int      `json:"stages_skipped"`
+	StagesFailed         int      `json:"stages_failed"`
+	Degraded             bool     `json:"degraded"`
+	Notes                []string `json:"notes"`
 }
 
 // WriteJSON renders the result as an indented JSON document terminated by a
@@ -229,23 +240,29 @@ func newJSONInvalid(raw string, err error) jsonInvalid {
 	return jsonInvalid{Raw: raw, Error: message}
 }
 
-func newJSONAssets(assets []graph.Asset) []jsonAsset {
+func newJSONAssets(assets []graph.AssetRecord) []jsonAsset {
 	converted := make([]jsonAsset, 0, len(assets))
-	for _, asset := range assets {
-		converted = append(converted, jsonAsset{Value: asset.Value})
+	for _, record := range assets {
+		converted = append(converted, jsonAsset{
+			Value:       record.Asset.Value,
+			Sources:     nonNilStrings(record.Sources),
+			Occurrences: record.Occurrences,
+		})
 	}
 
 	return converted
 }
 
-func newJSONServices(services []graph.Service) []jsonService {
+func newJSONServices(services []graph.ServiceRecord) []jsonService {
 	converted := make([]jsonService, 0, len(services))
-	for _, service := range services {
+	for _, record := range services {
 		converted = append(converted, jsonService{
-			AssetValue: service.AssetValue,
-			Protocol:   service.Protocol,
-			Port:       service.Port,
-			HTTP:       newJSONHTTP(service.HTTP),
+			AssetValue:  record.Service.AssetValue,
+			Protocol:    record.Service.Protocol,
+			Port:        record.Service.Port,
+			HTTP:        newJSONHTTP(record.Service.HTTP),
+			Sources:     nonNilStrings(record.Sources),
+			Occurrences: record.Occurrences,
 		})
 	}
 
@@ -282,33 +299,38 @@ func newJSONTLS(info *graph.TLSInfo) *jsonTLS {
 	}
 }
 
-func newJSONFindings(findings []graph.Finding) []jsonFinding {
+func newJSONFindings(findings []graph.FindingRecord) []jsonFinding {
 	converted := make([]jsonFinding, 0, len(findings))
-	for _, finding := range findings {
+	for _, record := range findings {
 		converted = append(converted, jsonFinding{
-			DedupKey:     finding.DedupKey(),
-			AssetValue:   finding.AssetValue,
-			Kind:         string(finding.Kind),
-			Title:        finding.Title,
-			SeverityRaw:  finding.Severity,
-			SourceEngine: finding.SourceEngine,
-			Template:     finding.Template,
-			CVE:          finding.CVE,
-			Port:         finding.Port,
-			MatchedAt:    finding.MatchedAt,
+			DedupKey:     record.DedupKey,
+			AssetValue:   record.Finding.AssetValue,
+			Kind:         string(record.Finding.Kind),
+			Title:        record.Finding.Title,
+			SeverityRaw:  record.Finding.Severity,
+			SourceEngine: record.Finding.SourceEngine,
+			Template:     record.Finding.Template,
+			CVE:          record.Finding.CVE,
+			Port:         record.Finding.Port,
+			MatchedAt:    record.Finding.MatchedAt,
+			Sources:      nonNilStrings(record.Sources),
+			Occurrences:  record.Occurrences,
 		})
 	}
 
 	return converted
 }
 
-func newJSONRelationships(relationships []graph.AssetRelationship) []jsonRelationship {
+func newJSONRelationships(relationships []graph.RelationshipRecord) []jsonRelationship {
 	converted := make([]jsonRelationship, 0, len(relationships))
-	for _, relationship := range relationships {
+	for _, record := range relationships {
 		converted = append(converted, jsonRelationship{
-			SourceAssetValue: relationship.SourceAssetValue,
-			TargetAssetValue: relationship.TargetAssetValue,
-			RelType:          string(relationship.RelType),
+			SourceAssetValue: record.Relationship.SourceAssetValue,
+			TargetAssetValue: record.Relationship.TargetAssetValue,
+			RelType:          string(record.Relationship.RelType),
+			Derived:          record.Derived,
+			Sources:          nonNilStrings(record.Sources),
+			Occurrences:      record.Occurrences,
 		})
 	}
 

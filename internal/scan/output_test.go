@@ -172,7 +172,7 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 	rendered := buffer.String()
 	for _, want := range []string{
 		"SCAN", "TARGETS (1)", "ASSETS (4)", "SERVICES (2)",
-		"FINDINGS (1)", "RELATIONSHIPS (1)", "STAGES (5)", "NOTES (0)",
+		"FINDINGS (1)", "RELATIONSHIPS (7)", "STAGES (5)", "NOTES (0)",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing section %q:\n%s", want, rendered)
@@ -181,8 +181,11 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 	for _, want := range []string{
 		"example.com", "api.example.com", "93.184.216.34", "8080",
 		"https://api.example.com", "Exposed admin panel", "exposed-panel",
-		"high", "misconfig", "resolves_to", "nginx", "CN=Example CA",
+		"high", "misconfig", "nginx", "CN=Example CA",
 		"subdomain-enumeration", "exposure-detection",
+		// Engine-reported and derived edges are both shown, and labelled.
+		"resolves_to", "subdomain_of", "runs_service", "presents_cert", "exposes",
+		"derived", "duplicate reports collapsed",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing value %q:\n%s", want, rendered)

@@ -47,28 +47,43 @@ func (pipeline *fakePipeline) dependencies() dependencies {
 }
 
 func completedResult() scan.Result {
+	finding := graph.Finding{
+		AssetValue:   "example.com",
+		Kind:         graph.FindingKindMisconfig,
+		Template:     "exposed-panel",
+		Port:         443,
+		Title:        "Exposed admin panel",
+		Severity:     "high",
+		SourceEngine: "nuclei",
+	}
+
 	return scan.Result{
 		Targets: scan.TargetReport{Requested: []string{"example.com"}},
-		Assets:  []graph.Asset{{Value: "example.com"}},
-		Services: []graph.Service{{
-			AssetValue: "example.com",
-			Protocol:   "tcp",
-			Port:       443,
-			HTTP: &graph.HTTPInfo{
-				Scheme:     "https",
-				URL:        "https://example.com",
-				StatusCode: 200,
-				Title:      "Example",
-			},
+		Assets: []graph.AssetRecord{{
+			Asset:       graph.Asset{Value: "example.com"},
+			Sources:     []string{"target"},
+			Occurrences: 1,
 		}},
-		Findings: []graph.Finding{{
-			AssetValue:   "example.com",
-			Kind:         graph.FindingKindMisconfig,
-			Template:     "exposed-panel",
-			Port:         443,
-			Title:        "Exposed admin panel",
-			Severity:     "high",
-			SourceEngine: "nuclei",
+		Services: []graph.ServiceRecord{{
+			Service: graph.Service{
+				AssetValue: "example.com",
+				Protocol:   "tcp",
+				Port:       443,
+				HTTP: &graph.HTTPInfo{
+					Scheme:     "https",
+					URL:        "https://example.com",
+					StatusCode: 200,
+					Title:      "Example",
+				},
+			},
+			Sources:     []string{"naabu", "httpx"},
+			Occurrences: 2,
+		}},
+		Findings: []graph.FindingRecord{{
+			Finding:     finding,
+			DedupKey:    finding.DedupKey(),
+			Sources:     []string{"nuclei"},
+			Occurrences: 1,
 		}},
 		Stages: []scan.StageReport{{
 			Stage:  scan.StageExposureDetection,
