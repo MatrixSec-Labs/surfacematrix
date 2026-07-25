@@ -1,0 +1,86 @@
+{
+  "contract": "data-model",
+  "version": "0.1.0",
+  "description": "Golden fixtures for the data-model HTTP contract (/v1/data). Unlike ai-gateway (stateless), this is an ORDERED SEQUENCE run against a fresh store. See data-model-conformance.md.",
+  "match": {
+    "wildcard": "<any>",
+    "array": "<array>",
+    "rules": "status: exact, or one of status_in[]. body: PARTIAL DEEP MATCH (every field in expected.body must exist and be equal; extra actual fields allowed). Special string values: '<any>' = present, any value (e.g. id, first_seen); '<array>' = value must be a JSON array. Optional 'ordering' asserts a JSONPath list is sorted."
+  },
+  "vars": "The SERVER driver runs the sequence against a fresh store, captures server-generated ids via 'capture' and interpolates {{var}} into later request paths/bodies. The CLIENT driver verifies each case independently: it drives its client with fixed inputs, asserts the emitted HTTP request matches request.body/path shape, and asserts the client parses a mock response satisfying expect (fill '<any>' with any fixed value).",
+  "sequence": [
+    {
+      "name": "create_asset",
+      "request": {
+        "method": "POST", "path": "/v1/data/assets",
+        "body": { "type": "domain", "value": "conformance.example", "source": "test", "criticality": "high", "environment": "prod" }
+      },
+      "expect": {
+        "status_in": [200, 201],
+        "body": { "id": "<any>", "type": "domain", "value": "conformance.example", "state": "active", "criticality": "high", "first_seen": "<any>", "last_seen": "<any>" }
+      },
+      "capture": { "asset_id": "$.body.id" }
+    },
+    {
+      "name": "get_asset",
+      "request": { "method": "GET", "path": "/v1/data/assets/{{asset_id}}" },
+      "expect": { "status": 200, "body": { "id": "<any>", "type": "domain", "value": "conformance.example" } }
+    },
+    {
+      "name": "get_asset_not_found",
+      "request": { "method": "GET", "path": "/v1/data/assets/00000000-0000-0000-0000-000000000000" },
+      "expect": { "status": 404, "body": { "error": { "code": "not_found", "message": "<any>" } } }
+    },
+    {
+      "name": "create_finding_high",
+      "request": {
+        "method": "POST", "path": "/v1/data/findings",
+        "body": { "asset_id": "{{asset_id}}", "kind": "cve", "title": "high sev", "source_engine": "test", "dedup_key": "cf-high", "status": "open", "score": 9.0 }
+      },
+      "expect": {
+        "status_in": [200, 201],
+        "body": { "id": "<any>", "asset_id": "<any>", "kind": "cve", "dedup_key": "cf-high", "score": 9.0 }
+      }
+    },
+    {
+      "name": "create_finding_low",
+      "request": {
+        "method": "POST", "path": "/v1/data/findings",
+        "body": { "asset_id": "{{asset_id}}", "kind": "cve", "title": "low sev", "source_engine": "test", "dedup_key": "cf-low", "status": "open", "score": 2.0 }
+      },
+      "expect": {
+        "status_in": [200, 201],
+        "body": { "dedup_key": "cf-low", "score": 2.0 }
+      }
+    },
+    {
+      "name": "upsert_finding_dedup",
+      "request": {
+        "method": "POST", "path": "/v1/data/findings",
+        "body": { "asset_id": "{{asset_id}}", "kind": "cve", "title": "high sev (re-seen)", "source_engine": "test", "dedup_key": "cf-high", "status": "open", "score": 9.5 }
+      },
+      "expect": {
+        "status_in": [200, 201],
+        "body": { "dedup_key": "cf-high" }
+      },
+      "note": "同 dedup_key 再次 upsert:不产生新记录(SERVER 驱动可另断言 list 里 cf-high 仍只 1 条)。"
+    },
+    {
+      "name": "list_findings_score_desc",
+      "request": { "method": "GET", "path": "/v1/data/findings?sort=score_desc&asset_id={{asset_id}}" },
+      "expect": {
+        "status": 200,
+        "body": { "items": "<array>", "next_cursor": "<any>" },
+        "ordering": { "path": "$.body.items[*].score", "order": "desc", "note": "cf-high 必须排在 cf-low 前(可利用性优先)" }
+      }
+    },
+    {
+      "name": "finding_missing_dedup_key",
+      "request": {
+        "method": "POST", "path": "/v1/data/findings",
+        "body": { "asset_id": "{{asset_id}}", "kind": "cve", "title": "x", "source_engine": "test" }
+      },
+      "expect": { "status": 400, "body": { "error": { "code": "invalid_request", "message": "<any>" } } }
+    }
+  ]
+}
