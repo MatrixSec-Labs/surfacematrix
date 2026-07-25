@@ -79,7 +79,7 @@ class DenoiseTriage:
         if not findings:
             return TriageOutcome(results=[])
 
-        refusal = self._check_provider()
+        refusal = check_provider(self.client, self.config)
         if refusal is not None:
             return refusal
 
@@ -93,43 +93,6 @@ class DenoiseTriage:
             results.extend(self._parse(batch, response))
 
         return TriageOutcome(results=results)
-
-    def _check_provider(self) -> TriageOutcome | None:
-        """Decline to send anything to a public provider unless enabled.
-
-        The gateway enforces this too. Checking here means findings are never
-        put on the wire to be refused, and the reason the operator sees names
-        their own setting rather than an HTTP status.
-        """
-        if self.config.allow_public:
-            return None
-
-        try:
-            providers = {
-                provider.name: provider for provider in self.client.providers()
-            }
-        except GatewayError as error:
-            return _skip_for(error)
-
-        provider = providers.get(self.config.provider)
-        if provider is None:
-            return TriageOutcome(
-                skipped=True,
-                skip_reason=SkipReason.UNKNOWN_PROVIDER,
-                detail=f"the gateway has no provider named {self.config.provider!r}",
-            )
-
-        if provider.public:
-            return TriageOutcome(
-                skipped=True,
-                skip_reason=SkipReason.PUBLIC_EGRESS_DISABLED,
-                detail=(
-                    f"provider {provider.name!r} is public and MATRIX_AI_ALLOW_PUBLIC "
-                    "is not set, so no finding was sent"
-                ),
-            )
-
-        return None
 
     def _request(self, findings: list[Finding]) -> ChatRequest:
         """Build the chat request for one batch."""
@@ -183,6 +146,49 @@ class DenoiseTriage:
             )
 
         return results
+
+
+def check_provider(
+    client: GatewayClient, config: GatewayConfig
+) -> TriageOutcome | None:
+    """Decline to send anything to a public provider unless enabled.
+
+    The gateway enforces this too. Checking here means findings are never put
+    on the wire to be refused, and the reason the operator sees names their own
+    setting rather than an HTTP status.
+
+    Every stage that can send goes through this. It lives here, shared, rather
+    than in one stage: a stage that forgot to call it would send findings the
+    operator's configuration says must not leave — which is exactly what the
+    conformance suite caught when only denoising was guarded.
+    """
+    if config.allow_public:
+        return None
+
+    try:
+        providers = {provider.name: provider for provider in client.providers()}
+    except GatewayError as error:
+        return _skip_for(error)
+
+    provider = providers.get(config.provider)
+    if provider is None:
+        return TriageOutcome(
+            skipped=True,
+            skip_reason=SkipReason.UNKNOWN_PROVIDER,
+            detail=f"the gateway has no provider named {config.provider!r}",
+        )
+
+    if provider.public:
+        return TriageOutcome(
+            skipped=True,
+            skip_reason=SkipReason.PUBLIC_EGRESS_DISABLED,
+            detail=(
+                f"provider {provider.name!r} is public and MATRIX_AI_ALLOW_PUBLIC "
+                "is not set, so no finding was sent"
+            ),
+        )
+
+    return None
 
 
 def _skip_for(error: GatewayError) -> TriageOutcome:

@@ -17,6 +17,7 @@ from typing import Any
 
 from surfacematrix_triage.config import GatewayConfig
 from surfacematrix_triage.gateway import (
+    CODE_INVALID_REQUEST,
     ChatRequest,
     ChatResponse,
     GatewayClient,
@@ -76,6 +77,11 @@ class SDKGateway:
 
     def chat(self, request: ChatRequest) -> ChatResponse:
         """Run one chat completion through the gateway."""
+        # Validated here so a malformed request reports the contract's code
+        # rather than whatever the SDK's own client-side check raises, which
+        # carries no code and would surface as an internal failure.
+        _validate(request)
+
         payload = self._aigw.ChatRequest(
             provider=request.provider,
             model=request.model,
@@ -117,6 +123,24 @@ class SDKGateway:
             return GatewayError(error.code or "internal", error.message or str(error))
 
         return GatewayError("internal", str(error))
+
+
+def _validate(request: ChatRequest) -> None:
+    """Check what the contract requires of a chat request."""
+    if not request.provider:
+        raise GatewayError(CODE_INVALID_REQUEST, "provider is required")
+    if not request.model:
+        raise GatewayError(CODE_INVALID_REQUEST, "model is required")
+    if not request.messages:
+        raise GatewayError(CODE_INVALID_REQUEST, "messages must not be empty")
+
+    allowed = {"system", "user", "assistant"}
+    for message in request.messages:
+        if message.role not in allowed:
+            raise GatewayError(
+                CODE_INVALID_REQUEST,
+                f"message role {message.role!r} is not one of {sorted(allowed)}",
+            )
 
 
 def build_client(config: GatewayConfig) -> GatewayClient:

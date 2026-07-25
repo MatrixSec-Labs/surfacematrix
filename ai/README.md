@@ -117,11 +117,36 @@ measurement code and to serve as a regression baseline. Real numbers need
 range-verified or human-labelled data, which is not something this repository
 can produce by itself.
 
+## Conformance and sovereignty invariants
+
+`tests/test_conformance.py` replays the handbook's ai-gateway vectors
+(`contracts/ai-gateway/conformance.json`, vendored verbatim, pinned to
+v0.1.0) through the seam this repository owns: the real SDK client and this
+layer's adapter, against a stub gateway built from the fixture's own
+`test_config`. That catches an adapter that maps an error code wrongly, loses
+a `replay_id`, or turns a refusal into something else.
+
+The sovereignty tests are stricter than the vectors. They assert not only that
+a refusal is reported but that **nothing was sent** — for data leaving an
+operator's network, "refused" and "never attempted" are different guarantees,
+and this layer promises the second. Two more invariants are enforced
+statically: no module may import a model vendor SDK or its own HTTP client,
+and only `client.py` may import the Matrix SDK, so the one place a model call
+can happen stays one reviewable file.
+
+Writing that suite found two real defects, which is the argument for having
+it: remediation drafting was not behind the public-provider guard, and a
+gateway refusal was re-attempted by the next stage in the chain.
+
+```bash
+pytest tests/test_conformance.py -v
+```
+
 ## Status
 
-M4 #19 (scaffolding, degradation), #20 (denoising, false-positive confidence,
-metrics) and #21 (ownership, remediation drafts) are in. The ai-gateway
-conformance and sovereignty-invariant suite lands with #22.
+M4 is complete: #19 (scaffolding, degradation), #20 (denoising,
+false-positive confidence, metrics), #21 (ownership, remediation drafts) and
+#22 (conformance, sovereignty invariants).
 
 ## Development
 

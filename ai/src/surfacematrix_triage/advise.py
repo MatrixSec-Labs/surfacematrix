@@ -23,6 +23,7 @@ from surfacematrix_triage.denoise import (
     DEFAULT_TEMPERATURE,
     _extract_entries,
     _skip_for,
+    check_provider,
 )
 from surfacematrix_triage.gateway import (
     ChatRequest,
@@ -32,6 +33,7 @@ from surfacematrix_triage.gateway import (
 )
 from surfacematrix_triage.triage import (
     Finding,
+    SkipReason,
     Triage,
     TriageOutcome,
     TriageResult,
@@ -107,6 +109,10 @@ class AdviceTriage:
         """Guess ownership and draft remediation, or explain the skip."""
         if not findings:
             return TriageOutcome(results=[])
+
+        refusal = check_provider(self.client, self.config)
+        if refusal is not None:
+            return refusal
 
         try:
             ownership = self._guess_ownership(findings)
@@ -266,6 +272,12 @@ def _confidence(value: object) -> float | None:
     return number
 
 
+# Skips that end the chain rather than letting the next stage try. These are
+# decisions, not outages: retrying them sends requests that were already
+# refused.
+_REFUSALS = frozenset({SkipReason.PUBLIC_EGRESS_DISABLED, SkipReason.UNKNOWN_PROVIDER})
+
+
 @dataclass(frozen=True)
 class ChainedTriage:
     """Run several triage stages and merge their verdicts per finding.
@@ -286,7 +298,16 @@ class ChainedTriage:
             outcome = stage.judge(findings)
             if outcome.skipped:
                 skips.append(outcome)
+                if outcome.skip_reason in _REFUSALS:
+                    # A refusal stops the chain. A later stage re-attempting
+                    # what was just refused would turn one refusal into
+                    # several requests, which is the opposite of passing it
+                    # through — and for a public-egress refusal it would mean
+                    # more attempts to send data the operator forbade.
+                    break
 
+                # A transient failure does not: the gateway may answer the
+                # next stage, and the operator gets what could be obtained.
                 continue
 
             for result in outcome.results:
