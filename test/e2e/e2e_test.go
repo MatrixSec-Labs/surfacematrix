@@ -83,10 +83,14 @@ type scanDocument struct {
 		Value string `json:"value"`
 	} `json:"assets"`
 	Findings []struct {
-		DedupKey  string  `json:"dedup_key"`
-		Title     string  `json:"title"`
-		Tier      string  `json:"tier"`
-		Score     float64 `json:"score"`
+		DedupKey string `json:"dedup_key"`
+		Title    string `json:"title"`
+		// Tier and score are reported under "risk", alongside the factors
+		// that produced them.
+		Risk struct {
+			Tier  string  `json:"tier"`
+			Score float64 `json:"score"`
+		} `json:"risk"`
 		Lifecycle struct {
 			State string `json:"state"`
 		} `json:"lifecycle"`
