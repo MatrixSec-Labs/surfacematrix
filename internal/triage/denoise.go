@@ -55,12 +55,16 @@ var _ Triage = Denoiser{}
 
 // Judge returns a verdict per finding, or an outcome explaining the skip.
 func (denoiser Denoiser) Judge(ctx context.Context, findings []Finding) Outcome {
-	if len(findings) == 0 {
-		return Outcome{}
-	}
-
+	// Checked before the empty batch is answered: an operator who pointed
+	// triage at a public provider without opening egress, or at a gateway
+	// that is down, has to hear about it on a clean scan too. Learning it
+	// only on the day something is found is learning it too late.
 	if refusal := checkProvider(ctx, denoiser.Client, denoiser.Config); refusal != nil {
 		return *refusal
+	}
+
+	if len(findings) == 0 {
+		return Outcome{}
 	}
 
 	size := denoiser.BatchSize

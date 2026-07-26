@@ -446,3 +446,16 @@ func writeExecutableFixture(t *testing.T, directory, name, contents string) {
 		t.Fatalf("write executable fixture %q: %v", name, err)
 	}
 }
+
+// See the equivalent naabu test: a web probe that resolves names somewhere
+// else is probing somebody else's hosts.
+func TestBuildArgsCarriesResolvers(t *testing.T) {
+	args := buildArgs("/tmp/targets", Config{
+		Resolvers: []string{"10.0.0.53"},
+	})
+
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-r 10.0.0.53") {
+		t.Errorf("httpx args = %q, want the configured resolver", joined)
+	}
+}

@@ -85,12 +85,15 @@ var _ Triage = Adviser{}
 // Judge guesses ownership for every asset and drafts remediation for the top
 // exposures, or explains the skip.
 func (adviser Adviser) Judge(ctx context.Context, findings []Finding) Outcome {
-	if len(findings) == 0 {
-		return Outcome{}
-	}
-
+	// Before the empty batch, for the same reason as in Denoiser.Judge: a
+	// refusal an operator never sees is a refusal they will misread as
+	// working.
 	if refusal := checkProvider(ctx, adviser.Client, adviser.Config); refusal != nil {
 		return *refusal
+	}
+
+	if len(findings) == 0 {
+		return Outcome{}
 	}
 
 	ownership, err := adviser.guessOwnership(ctx, findings)

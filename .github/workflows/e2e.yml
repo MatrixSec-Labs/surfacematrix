@@ -1,0 +1,55 @@
+name: E2E
+
+# The E2E suite brings up PostgreSQL, matrixd and the scanner, then scans a
+# target for real. That is heavier than a pull request should pay for on every
+# push, so it runs on demand and nightly rather than as a required check.
+#
+# It is also the one workflow in this repository that needs a sibling checkout
+# of matrix-runtime, for its migrations and its daemon.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: surfacematrix
+
+      - uses: actions/checkout@v4
+        with:
+          repository: MatrixSec-Labs/matrix-runtime
+          path: matrix-runtime
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: surfacematrix/go.mod
+          cache-dependency-path: surfacematrix/go.sum
+
+      # Host mode covers the chain that does not need engines: persistence
+      # through the runtime, the rescan lifecycle, triage degradation,
+      # sovereignty defaults and the contract surfaces. Container mode adds
+      # real discovery and is the slow half.
+      - name: E2E (host scan mode)
+        working-directory: surfacematrix
+        env:
+          MATRIX_RUNTIME_PATH: ${{ github.workspace }}/matrix-runtime
+        run: test/e2e/run.sh --verbose
+
+      - name: E2E (container scan mode, real engines)
+        working-directory: surfacematrix
+        env:
+          MATRIX_RUNTIME_PATH: ${{ github.workspace }}/matrix-runtime
+        run: test/e2e/run.sh --container --verbose
+
+      - name: Stack logs on failure
+        if: failure()
+        working-directory: surfacematrix
+        run: docker compose -p surfacematrix -f deploy/docker-compose.yml logs --tail 200

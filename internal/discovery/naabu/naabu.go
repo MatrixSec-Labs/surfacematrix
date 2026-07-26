@@ -35,6 +35,9 @@ type Config struct {
 	// milliseconds. Process-level cancellation and deadlines still come from
 	// ctx.
 	Timeout time.Duration
+	// Resolvers are passed to naabu's -r option. Empty leaves it on its own
+	// defaults, which cannot see a private zone.
+	Resolvers []string
 	// ExtraArgs are appended before the required output and target options.
 	ExtraArgs []string
 }
@@ -112,6 +115,9 @@ func buildArgs(targets []string, config Config) []string {
 			milliseconds++
 		}
 		args = append(args, "-timeout", strconv.FormatInt(int64(milliseconds), 10))
+	}
+	if len(config.Resolvers) > 0 {
+		args = append(args, "-r", strings.Join(config.Resolvers, ","))
 	}
 	args = append(args, config.ExtraArgs...)
 	args = append(args, "-json", "-silent")

@@ -345,6 +345,55 @@ func TestDataSovereignty(t *testing.T) {
 			t.Errorf("outcome = %+v, want a reported skip", outcome)
 		}
 	})
+
+	// A scan that finds nothing is the common case for a well-kept perimeter,
+	// and it is exactly when a misconfiguration goes unnoticed: reporting
+	// "judged 0 findings" would tell an operator their egress settings work
+	// when they have never been exercised.
+	t.Run("a misconfiguration is reported even when there is nothing to judge",
+		func(t *testing.T) {
+			cases := map[string]struct {
+				gateway func() *scriptedGateway
+				config  triage.Config
+				want    triage.SkipReason
+			}{
+				"public provider without the opt-in": {
+					gateway: func() *scriptedGateway { return newGateway() },
+					config:  publicConfig,
+					want:    triage.SkipPublicEgressDisabled,
+				},
+				"gateway down": {
+					gateway: func() *scriptedGateway {
+						gateway := newGateway()
+						gateway.providersError = triage.Errorf(
+							triage.CodeInternal, "connection refused")
+
+						return gateway
+					},
+					config: localConfig,
+					want:   triage.SkipGatewayUnavailable,
+				},
+			}
+
+			for name, testCase := range cases {
+				t.Run(name, func(t *testing.T) {
+					for stage, judge := range map[string]triage.Triage{
+						"denoiser": triage.Denoiser{
+							Client: testCase.gateway(), Config: testCase.config,
+						},
+						"adviser": triage.Adviser{
+							Client: testCase.gateway(), Config: testCase.config,
+						},
+					} {
+						outcome := judge.Judge(ctx, nil)
+						if !outcome.Skipped || outcome.SkipReason != testCase.want {
+							t.Errorf("%s: outcome = %+v, want a %q skip",
+								stage, outcome, testCase.want)
+						}
+					}
+				})
+			}
+		})
 }
 
 func TestNew(t *testing.T) {
