@@ -18,6 +18,7 @@ import (
 // output values: the JSON and table renderers print them verbatim.
 const (
 	StageSubdomainEnumeration = "subdomain-enumeration"
+	StageActiveEnumeration    = "active-enumeration"
 	StageDNSResolution        = "dns-resolution"
 	StagePortScan             = "port-scan"
 	StageWebProbe             = "web-probe"

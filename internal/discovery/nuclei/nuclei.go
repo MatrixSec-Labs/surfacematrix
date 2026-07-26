@@ -38,6 +38,10 @@ type Config struct {
 	Tags []string
 	// Severity narrows execution to nuclei's raw severity values.
 	Severity string
+	// Resolvers are the DNS servers nuclei must use. Without them a template
+	// aimed at a private zone resolves nothing and reports no findings, which
+	// is indistinguishable from a clean result.
+	Resolvers []string
 	// ExtraArgs are appended after the required safety options and before the
 	// required output and target-file options.
 	ExtraArgs []string
@@ -106,10 +110,22 @@ func (engine Engine) Run(
 		)
 	}
 
+	// nuclei takes resolvers as a file, not as a list, so one is spilled for
+	// the run.
+	resolverPath := ""
+	if len(config.Resolvers) > 0 {
+		path, cleanup, err := writeResolvers(config.Resolvers)
+		if err != nil {
+			return discovery.EngineResult{}, err
+		}
+		defer cleanup()
+		resolverPath = path
+	}
+
 	commandResult, err := (discovery.Executor{}).Run(
 		ctx,
 		engine.BinaryName(),
-		buildArgs(targetFilePath, config)...,
+		buildArgs(targetFilePath, resolverPath, config)...,
 	)
 	result = discovery.EngineResult{Stderr: commandResult.Stderr}
 	if err != nil {
@@ -150,7 +166,33 @@ func configFrom(engineConfig discovery.EngineConfig) (Config, error) {
 	}
 }
 
-func buildArgs(targetFilePath string, config Config) []string {
+// writeResolvers spills the configured resolvers into a file nuclei can read.
+func writeResolvers(resolvers []string) (string, func(), error) {
+	file, err := os.CreateTemp("", "surfacematrix-nuclei-resolvers-*")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("create nuclei resolver file: %w", err)
+	}
+	path := file.Name()
+	cleanup := func() { _ = os.Remove(path) }
+
+	for _, resolver := range resolvers {
+		if _, err := fmt.Fprintln(file, resolver); err != nil {
+			_ = file.Close()
+			cleanup()
+
+			return "", func() {}, fmt.Errorf("write nuclei resolver file %q: %w", path, err)
+		}
+	}
+	if err := file.Close(); err != nil {
+		cleanup()
+
+		return "", func() {}, fmt.Errorf("close nuclei resolver file %q: %w", path, err)
+	}
+
+	return path, cleanup, nil
+}
+
+func buildArgs(targetFilePath, resolverFilePath string, config Config) []string {
 	args := make([]string, 0, len(config.ExtraArgs)+12)
 	if config.Timeout > 0 {
 		seconds := config.Timeout / time.Second
@@ -164,6 +206,9 @@ func buildArgs(targetFilePath string, config Config) []string {
 	}
 	if config.Severity != "" {
 		args = append(args, "-severity", config.Severity)
+	}
+	if resolverFilePath != "" {
+		args = append(args, "-r", resolverFilePath)
 	}
 
 	// These exclusions are structural safety controls, not optional config:

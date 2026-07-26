@@ -215,15 +215,21 @@ func TestUndetectedFindingsMakeARankingUngradable(t *testing.T) {
 	}
 }
 
-// A finding with no CVE is matched by kind on the same asset, which is also
-// how an operator would recognise it.
+// A finding the scenario cannot pin to a template falls back to kind on the
+// same asset, which is also how an operator would recognise it.
 func TestFindingsWithoutACVEAreMatchedByKind(t *testing.T) {
 	document := perfectScan()
-	document.Findings[1].Kind = "misconfig" // was leaked_secret
+	// No template to match on, so only the kind is left.
+	document.Findings[1].Template = ""
 
-	report := rangecheck.Grade(loadManifest(t), document)
+	if missed := rangecheck.Grade(loadManifest(t), document).MissedFindings(); len(missed) != 0 {
+		t.Errorf("missed = %v, want the kind fallback to identify it", missed)
+	}
 
-	missed := report.MissedFindings()
+	// Neither identity: a different template and a different kind is a
+	// different finding.
+	document.Findings[1].Kind = "misconfig"
+	missed := rangecheck.Grade(loadManifest(t), document).MissedFindings()
 	if len(missed) != 1 || missed[0].ID != "f3" {
 		t.Fatalf("missed = %v, want the leaked secret unmatched", missed)
 	}
@@ -271,5 +277,111 @@ func TestManifestVersionIsPinned(t *testing.T) {
 func TestScanDocumentVersionIsPinned(t *testing.T) {
 	if _, err := rangecheck.ParseScan([]byte(`{"schema_version":"0.1"}`)); err == nil {
 		t.Fatal("scan output from another schema was graded anyway")
+	}
+}
+
+// TestManifestVersionsAreAcceptedDeliberately: the contract adds fields in
+// point releases and keeps older manifests valid, so grading has to accept
+// the range it knows and refuse everything else — including a version that
+// does not exist yet, whose meaning this build cannot know.
+func TestManifestVersionsAreAcceptedDeliberately(t *testing.T) {
+	for _, testCase := range []struct {
+		version string
+		want    bool
+	}{
+		{"0.1.0", true},
+		{"0.1.1", true},
+		{"0.2.0", false},
+		{"", false},
+	} {
+		t.Run(testCase.version, func(t *testing.T) {
+			document := strings.Replace(
+				manifestJSON(), `"schema_version": "0.1.0"`,
+				`"schema_version": "`+testCase.version+`"`, 1,
+			)
+			path := filepath.Join(t.TempDir(), "manifest.json")
+			if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+				t.Fatalf("write manifest: %v", err)
+			}
+
+			_, err := rangecheck.LoadManifest(path)
+			if testCase.want && err != nil {
+				t.Errorf("version %q was refused: %v", testCase.version, err)
+			}
+			if !testCase.want && err == nil {
+				t.Errorf("version %q was graded on a guess", testCase.version)
+			}
+		})
+	}
+}
+
+// TestV011FieldsDoNotBreakGrading: segment reachability and attack-path
+// expectations belong to the depth consumers. This one ignores them, and has
+// to keep working when a scenario carries them.
+func TestV011FieldsDoNotBreakGrading(t *testing.T) {
+	document := strings.Replace(
+		manifestJSON(), `"schema_version": "0.1.0"`, `"schema_version": "0.1.1"`, 1)
+	document = strings.Replace(
+		document,
+		`"scenario": {"id": "test-01", "segments": ["dmz"]}`,
+		`"scenario": {"id": "test-01", "segments": ["dmz", "internal"],
+		  "segment_reachability": [{"from": "dmz", "to": "internal", "via_asset_id": "a2"}]}`,
+		1,
+	)
+	document = strings.Replace(
+		document,
+		`"must_not_flag_asset_ids": ["a9"],`,
+		`"must_not_flag_asset_ids": ["a9"],
+		 "attack_paths": [{"path_id": "ap1", "must_reach_objective": true, "min_steps": 3}],`,
+		1,
+	)
+
+	path := filepath.Join(t.TempDir(), "manifest.json")
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	manifest, err := rangecheck.LoadManifest(path)
+	if err != nil {
+		t.Fatalf("load v0.1.1 manifest: %v", err)
+	}
+
+	report := rangecheck.Grade(manifest, perfectScan())
+	if len(report.MissedAssets()) != 0 || len(report.RankingViolations()) != 0 {
+		t.Errorf("a v0.1.1 manifest grades differently: missed %v, violations %v",
+			report.MissedAssets(), report.RankingViolations())
+	}
+}
+
+// TestFindingsAreMatchedByTheDetectorGroundTruthNames: a scenario that says
+// which template should fire is naming a stronger identity than the category
+// the finding was filed under. Grading a scanner down for filing an exposed
+// .git as an exposed service rather than a leaked secret would test taxonomy,
+// not detection.
+func TestFindingsAreMatchedByTheDetectorGroundTruthNames(t *testing.T) {
+	document := perfectScan()
+	document.Findings[1].Kind = "exposed_service" // was leaked_secret
+	document.Findings[1].Template = "git-config"
+
+	report := rangecheck.Grade(loadManifest(t), document)
+
+	if missed := report.MissedFindings(); len(missed) != 0 {
+		t.Errorf("missed %v, want the template hint to identify it", missed)
+	}
+}
+
+// TestPatternProseIsNotTreatedAsATemplate: detectable_by is prose in the
+// contract, so only the unambiguous engine:template form may be trusted.
+func TestPatternProseIsNotTreatedAsATemplate(t *testing.T) {
+	document := perfectScan()
+	// f2's detectable_by is "naabu:5432", not a nuclei template, and its CVE
+	// is what identifies it. Dropping the CVE leaves nothing to match on.
+	document.Findings[2].CVE = ""
+
+	report := rangecheck.Grade(loadManifest(t), document)
+
+	missed := report.MissedFindings()
+	if len(missed) != 1 || missed[0].ID != "f2" {
+		t.Errorf("missed = %v, want only f2 unmatched", missed)
 	}
 }

@@ -112,7 +112,7 @@ func TestBuildArgsKeepsSafetyControls(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := buildArgs("/tmp/targets", test.config)
+			got := buildArgs("/tmp/targets", "", test.config)
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("buildArgs() = %#v, want %#v", got, test.want)
 			}
@@ -525,5 +525,55 @@ func writeExecutableFixture(t *testing.T, directory, name, contents string) {
 	path := filepath.Join(directory, name)
 	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
 		t.Fatalf("write executable fixture %q: %v", name, err)
+	}
+}
+
+// TestResolversAreWrittenToAFile: nuclei takes resolvers as a file, and a
+// scan of a private zone that silently used public ones would report a clean
+// result for a host it never reached — which reads exactly like a host with
+// nothing wrong.
+func TestResolversAreWrittenToAFile(t *testing.T) {
+	directory := t.TempDir()
+	argsFile := filepath.Join(directory, "args")
+	copyFile := filepath.Join(directory, "resolvers")
+	writeExecutableFixture(t, directory, "nuclei", `#!/bin/sh
+previous=""
+for arg in "$@"; do
+    printf '%s\n' "$arg" >> "${NUCLEI_ARGS_FILE}"
+    if [ "$previous" = "-r" ]; then cp "$arg" "${NUCLEI_RESOLVERS_COPY}"; fi
+    previous="$arg"
+done
+`)
+	t.Setenv("PATH", directory+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("NUCLEI_ARGS_FILE", argsFile)
+	t.Setenv("NUCLEI_RESOLVERS_COPY", copyFile)
+
+	if _, err := (Engine{}).Run(
+		context.Background(),
+		[]string{"https://api.example.test"},
+		Config{Resolvers: []string{"10.0.0.53", "10.0.0.54"}},
+	); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	recorded, err := os.ReadFile(copyFile)
+	if err != nil {
+		t.Fatalf("read the resolver file nuclei was given: %v", err)
+	}
+	if strings.TrimSpace(string(recorded)) != "10.0.0.53\n10.0.0.54" {
+		t.Errorf("resolver file = %q, want both resolvers, one per line", recorded)
+	}
+
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read fixture arguments: %v", err)
+	}
+	// The spilled file is the engine's to clean up.
+	for _, line := range strings.Split(strings.TrimSpace(string(args)), "\n") {
+		if strings.Contains(line, "surfacematrix-nuclei-resolvers-") {
+			if _, statErr := os.Stat(line); !os.IsNotExist(statErr) {
+				t.Errorf("resolver file %q outlived the scan: %v", line, statErr)
+			}
+		}
 	}
 }

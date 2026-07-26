@@ -109,6 +109,7 @@ func statusSummary(
 
 var (
 	fakeSubfinder = fakeEngine{name: "subfinder", binary: "subfinder"}
+	fakeDNSEnum   = fakeEngine{name: "dnsenum", binary: "dnsx"}
 	fakeDNSX      = fakeEngine{name: "dnsx", binary: "dnsx"}
 	fakeNaabu     = fakeEngine{name: "naabu", binary: "naabu"}
 	fakeHTTPX     = fakeEngine{name: "httpx", binary: "httpx"}
@@ -118,6 +119,7 @@ var (
 func fakeEngineSet() EngineSet {
 	return EngineSet{
 		Subfinder: fakeSubfinder,
+		DNSEnum:   fakeDNSEnum,
 		DNSX:      fakeDNSX,
 		Naabu:     fakeNaabu,
 		HTTPX:     fakeHTTPX,
@@ -138,7 +140,7 @@ func steppingClock() func() time.Time {
 	}
 }
 
-// goldenPathRunner wires a complete example.com scan across all five stages.
+// goldenPathRunner wires a complete example.com scan across every stage.
 func goldenPathRunner() *fixtureRunner {
 	runner := newFixtureRunner()
 	runner.summaries[fakeSubfinder.Name()] = okSummary(fakeSubfinder, discovery.Output{
@@ -146,6 +148,11 @@ func goldenPathRunner() *fixtureRunner {
 			{Value: "api.example.com"},
 			{Value: "www.example.com"},
 		},
+	})
+	// Active enumeration finds the name nobody published, which is the whole
+	// reason the stage exists.
+	runner.summaries[fakeDNSEnum.Name()] = okSummary(fakeDNSEnum, discovery.Output{
+		Assets: []graph.Asset{{Value: "staging.example.com"}},
 	})
 	runner.summaries[fakeDNSX.Name()] = okSummary(fakeDNSX, discovery.Output{
 		Assets: []graph.Asset{{Value: "93.184.216.34"}},
@@ -206,12 +213,18 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 		t.Fatalf("run pipeline: %v", err)
 	}
 
+	discovered := []string{
+		"example.com", "api.example.com", "www.example.com", "staging.example.com",
+	}
 	wantInputs := map[string][]string{
 		"subfinder": {"example.com"},
-		"dnsx":      {"example.com", "api.example.com", "www.example.com"},
-		"naabu":     {"example.com", "api.example.com", "www.example.com"},
-		"httpx":     {"example.com", "api.example.com", "www.example.com"},
-		"nuclei":    {"https://api.example.com"},
+		// Active enumeration asks only about the zone the operator named,
+		// never about what the passive pass turned up.
+		"dnsenum": {"example.com"},
+		"dnsx":    discovered,
+		"naabu":   discovered,
+		"httpx":   discovered,
+		"nuclei":  {"https://api.example.com"},
 	}
 	for engine, want := range wantInputs {
 		if got := runner.inputs[engine]; !equalStrings(got, want) {
@@ -219,7 +232,7 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 		}
 	}
 
-	wantOrder := []string{"subfinder", "dnsx", "naabu", "httpx", "nuclei"}
+	wantOrder := []string{"subfinder", "dnsenum", "dnsx", "naabu", "httpx", "nuclei"}
 	if !equalStrings(runner.order, wantOrder) {
 		t.Errorf("stage order = %v, want %v", runner.order, wantOrder)
 	}
@@ -228,6 +241,7 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 		"example.com",
 		"api.example.com",
 		"www.example.com",
+		"staging.example.com",
 		"93.184.216.34",
 	}
 	if got := assetValues(result.Assets); !equalStrings(got, wantAssets) {
@@ -260,7 +274,7 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 	if summary.Degraded {
 		t.Errorf("summary reports degraded, want complete: %v", summary.Notes)
 	}
-	if summary.StagesOK != 5 {
+	if summary.StagesOK != 6 {
 		t.Errorf("stages ok = %d, want 5", summary.StagesOK)
 	}
 	if !result.ProducedResults() {
@@ -357,19 +371,19 @@ func TestRunDegradesWhenEngineBinaryIsMissing(t *testing.T) {
 		t.Fatalf("run pipeline: %v", err)
 	}
 
-	if got := runner.inputs["dnsx"]; !equalStrings(got, []string{"example.com"}) {
-		t.Errorf("dnsx inputs = %v, want only the seed target", got)
+	if got := runner.inputs["dnsx"]; !equalStrings(got, []string{"example.com", "staging.example.com"}) {
+		t.Errorf("dnsx inputs = %v, want the seed target plus what active enumeration found", got)
 	}
-	if len(runner.order) != 5 {
-		t.Errorf("stages executed = %v, want all five stages attempted", runner.order)
+	if len(runner.order) != 6 {
+		t.Errorf("stages executed = %v, want every stage attempted", runner.order)
 	}
 
 	summary := result.Summary()
 	if !summary.Degraded {
 		t.Error("summary degraded = false, want true")
 	}
-	if summary.StagesSkipped != 1 || summary.StagesOK != 4 {
-		t.Errorf("stages skipped/ok = %d/%d, want 1/4", summary.StagesSkipped, summary.StagesOK)
+	if summary.StagesSkipped != 1 || summary.StagesOK != 5 {
+		t.Errorf("stages skipped/ok = %d/%d, want 1/5", summary.StagesSkipped, summary.StagesOK)
 	}
 	if !containsSubstring(summary.Notes, "subdomain-enumeration") {
 		t.Errorf("summary notes = %v, want a note naming the skipped stage", summary.Notes)
@@ -381,7 +395,9 @@ func TestRunDegradesWhenEngineBinaryIsMissing(t *testing.T) {
 
 func TestRunDegradesWhenNoEngineRuns(t *testing.T) {
 	runner := newFixtureRunner()
-	for _, engine := range []fakeEngine{fakeSubfinder, fakeDNSX, fakeNaabu, fakeHTTPX, fakeNuclei} {
+	for _, engine := range []fakeEngine{
+		fakeSubfinder, fakeDNSEnum, fakeDNSX, fakeNaabu, fakeHTTPX, fakeNuclei,
+	} {
 		runner.summaries[engine.Name()] = statusSummary(
 			engine,
 			discovery.EngineStatusSkippedMissingBinary,

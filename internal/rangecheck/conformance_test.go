@@ -26,9 +26,9 @@ func TestVendoredManifestIsPinned(t *testing.T) {
 		t.Fatalf("load vendored manifest: %v", err)
 	}
 
-	if manifest.SchemaVersion != rangecheck.ManifestVersion {
-		t.Errorf("schema_version = %q, want %q: re-vendored without updating the pin?",
-			manifest.SchemaVersion, rangecheck.ManifestVersion)
+	if !rangecheck.SupportsManifestVersion(manifest.SchemaVersion) {
+		t.Errorf("schema_version = %q, which this build does not grade: re-vendored without updating the pin?",
+			manifest.SchemaVersion)
 	}
 
 	// The example is the shape the grader depends on: assets to find, a decoy

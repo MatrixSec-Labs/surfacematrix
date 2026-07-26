@@ -12,9 +12,11 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsenum"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/httpx"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/naabu"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/nuclei"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
@@ -86,6 +88,8 @@ type scanOptions struct {
 	drafts        int
 	minConfidence float64
 	resolvers     []string
+	wordlist      string
+	passiveDNS    bool
 	feeds         feedsOptions
 }
 
@@ -112,6 +116,10 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"is new, what came back after being fixed, and what is gone.\n\n" +
 			"Discovery uses the engines' own public resolvers unless --resolvers " +
 			"names yours, which is what an internal or split-horizon zone needs.\n\n" +
+			"Subdomains are enumerated actively as well as passively: each requested " +
+			"zone is asked for a transfer, and names from a wordlist are tried against " +
+			"it. That is what finds the staging host nobody published. Use " +
+			"--passive-dns to ask public sources only.\n\n" +
 			"AI triage runs only when " + triage.EnvURL + ", " + triage.EnvProvider +
 			" and " + triage.EnvModel + " are set, and every model call goes " +
 			"through the Matrix AI Gateway. Without them the scan is unchanged " +
@@ -169,6 +177,20 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"Move findings the model is at least this confident are false positives into a "+
 			"separate list (0 keeps every finding, which is the default)",
 	)
+	command.Flags().StringVar(
+		&options.wordlist,
+		"wordlist",
+		"",
+		"File of subdomain names to try against each requested zone (default: a short "+
+			"built-in list of the names hosts are usually forgotten under)",
+	)
+	command.Flags().BoolVar(
+		&options.passiveDNS,
+		"passive-dns",
+		false,
+		"Skip active subdomain enumeration: no zone-transfer attempt and no wordlist, "+
+			"leaving discovery to what public sources already publish",
+	)
 	command.Flags().StringSliceVar(
 		&options.resolvers,
 		"resolvers",
@@ -187,16 +209,26 @@ func newScanCommand(deps dependencies) *cobra.Command {
 //
 // Only the engines that actually query DNS get it. Handing it to the others
 // would be a lie about what the setting does.
-func engineConfigs(resolvers []string) map[string]discovery.EngineConfig {
-	if len(resolvers) == 0 {
-		return nil
+func engineConfigs(options scanOptions) map[string]discovery.EngineConfig {
+	configs := map[string]discovery.EngineConfig{
+		"dnsenum": dnsenum.Config{
+			Resolvers:      options.resolvers,
+			Wordlist:       options.wordlist,
+			SkipAXFR:       options.passiveDNS,
+			SkipBruteforce: options.passiveDNS,
+		},
 	}
 
-	return map[string]discovery.EngineConfig{
-		"dnsx":  dnsx.Config{Resolvers: resolvers},
-		"naabu": naabu.Config{Resolvers: resolvers},
-		"httpx": httpx.Config{Resolvers: resolvers},
+	if len(options.resolvers) > 0 {
+		configs["dnsx"] = dnsx.Config{Resolvers: options.resolvers}
+		configs["naabu"] = naabu.Config{Resolvers: options.resolvers}
+		configs["httpx"] = httpx.Config{Resolvers: options.resolvers}
+		// nuclei too: a detection template that cannot resolve its target
+		// reports nothing, and nothing is what a clean scan looks like.
+		configs["nuclei"] = nuclei.Config{Resolvers: options.resolvers}
 	}
+
+	return configs
 }
 
 func runScan(
@@ -256,7 +288,7 @@ func runScan(
 	}
 
 	pipeline := deps.newPipeline(scan.Options{
-		Configs:       engineConfigs(options.resolvers),
+		Configs:       engineConfigs(options),
 		Exclusions:    exclusions,
 		Feeds:         exploitability,
 		Store:         backend,
