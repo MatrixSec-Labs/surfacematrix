@@ -145,12 +145,26 @@ WHY THESE RANK FIRST (2)
 
 Targets in `--exclude` are never handed to an engine — including subdomains and hosts discovered mid-scan.
 
+### The whole stack, self-hosted
+
+`deploy/` brings up SurfaceMatrix, Matrix Runtime and PostgreSQL together, with
+the engines already in the image. Clone `matrix-runtime` beside this repository
+first, then:
+
 ```bash
-# Coming with the MVP. Target developer experience:
-docker compose up            # bring up SurfaceMatrix + Matrix Runtime
-surfacematrix scan example.com   # discover → graph → prioritized exposures
-# → open the console for the ranked "fix first" list and remediation tickets
+cd deploy
+docker compose up -d                                    # runtime + database
+docker compose run --rm surfacematrix feeds update      # KEV/EPSS, once
+docker compose run --rm surfacematrix scan example.com  # persists through the runtime
+
+# what the runtime actually stored, ranked by exploitability:
+curl -s 'localhost:8080/v1/data/findings?sort=score_desc' | jq '.items[0]'
 ```
+
+Nothing leaves the host by default: bearer auth is off (set `MATRIX_AUTH_TOKENS`
+before the stack is reachable by anything you do not control), no model is
+configured so triage degrades to skipped, and public model providers stay
+refused. See [`deploy/README.md`](deploy/README.md).
 
 ### AI triage (optional)
 

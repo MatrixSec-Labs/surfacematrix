@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Self-hosted SurfaceMatrix stack: the scanner, Matrix Runtime, and the
+# PostgreSQL it persists into. One command, everything local.
+#
+#   docker compose up -d                       # runtime + database
+#   docker compose run --rm surfacematrix scan example.com
+#
+# Data sovereignty is the default and stays that way unless you change it:
+#   * MATRIX_AI_ALLOW_PUBLIC is false, so the runtime refuses public model
+#     providers. Leave it false unless you have decided otherwise.
+#   * MATRIX_AI_BASEURL is empty, so no model is reachable at all and triage
+#     degrades to skipped, which the scan reports.
+#   * MATRIX_AUTH_TOKENS is empty, which disables bearer authentication. That
+#     is acceptable on an isolated host and NOT acceptable anywhere else: set
+#     it before this stack can be reached by anything you do not control.
+#
+# matrixd is built from a sibling checkout of MatrixSec-Labs/matrix-runtime,
+# the same way the runtime's own end-to-end harness finds matrix-sdk. Clone it
+# next to this repository before bringing the stack up.
+
+name: surfacematrix
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-matrix}
+      POSTGRES_USER: ${POSTGRES_USER:-matrix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-matrix}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # The runtime owns its schema; the bundle only mounts it.
+      - ${MATRIX_RUNTIME_PATH:-../../matrix-runtime}/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-matrix} -d ${POSTGRES_DB:-matrix}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  matrixd:
+    build:
+      context: ${MATRIX_RUNTIME_PATH:-../../matrix-runtime}
+      dockerfile: Dockerfile
+      args:
+        # The PostgreSQL-backed build: persistence that survives the stack
+        # being restarted is the point of this bundle.
+        GO_TAGS: postgres
+        VERSION: ${MATRIX_VERSION:-dev}
+    ports:
+      - "${MATRIX_PORT:-8080}:8080"
+    environment:
+      MATRIX_LISTEN: ":8080"
+      MATRIX_PG_DSN: postgres://${POSTGRES_USER:-matrix}:${POSTGRES_PASSWORD:-matrix}@postgres:5432/${POSTGRES_DB:-matrix}?sslmode=disable
+      # Empty means no model is configured, so AI triage degrades to skipped.
+      MATRIX_AI_BASEURL: ${MATRIX_AI_BASEURL:-}
+      # Data sovereignty: public model providers stay refused by default.
+      MATRIX_AI_ALLOW_PUBLIC: ${MATRIX_AI_ALLOW_PUBLIC:-false}
+      # Empty disables bearer authentication. Set it outside an isolated host.
+      MATRIX_AUTH_TOKENS: ${MATRIX_AUTH_TOKENS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/matrixd", "-healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+    restart: unless-stopped
+
+  # A scanner is not a daemon: this service exists to be run, not to stay up.
+  #
+  #   docker compose run --rm surfacematrix scan example.com
+  #   docker compose run --rm surfacematrix feeds update
+  #
+  # It is behind a profile so `docker compose up` brings up the stack it
+  # persists into without also trying to keep a one-shot command alive.
+  surfacematrix:
+    profiles: ["cli"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        WITH_ENGINES: ${WITH_ENGINES:-true}
+        VERSION: ${SURFACEMATRIX_VERSION:-dev}
+    environment:
+      # Persist through the runtime in this stack rather than in memory.
+      MATRIX_RUNTIME_URL: http://matrixd:8080
+      MATRIX_RUNTIME_TOKEN: ${MATRIX_AUTH_TOKEN:-}
+      # AI triage is off unless a gateway is configured; the scan says so.
+      MATRIX_AI_URL: ${MATRIX_AI_URL:-}
+      MATRIX_AI_PROVIDER: ${MATRIX_AI_PROVIDER:-}
+      MATRIX_AI_MODEL: ${MATRIX_AI_MODEL:-}
+      MATRIX_AI_TOKEN: ${MATRIX_AI_TOKEN:-}
+      MATRIX_AI_ALLOW_PUBLIC: ${MATRIX_AI_ALLOW_PUBLIC:-false}
+    volumes:
+      # Keeps the KEV/EPSS cache across runs, so `feeds update` is needed once
+      # rather than per scan.
+      - feeds:/var/lib/surfacematrix
+    depends_on:
+      matrixd:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  feeds:
