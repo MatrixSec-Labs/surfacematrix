@@ -95,9 +95,13 @@ func Grade(manifest Manifest, document ScanDocument) Report {
 
 // match finds the scanner's version of a planted finding.
 //
-// A CVE is an identity both sides agree on, so it is used when there is one.
-// Without it the best available identity is "the same kind of problem on the
-// same asset", which is how an operator would recognise it too.
+// Identities are tried strongest first. A CVE is one both sides agree on. The
+// scenario's own detectable_by hint is next: when ground truth says
+// "nuclei:git-config", the template that fired is a far better identity than
+// the category it was filed under — a template exposing a credential in a
+// config file can be read as a leaked secret or as an exposed service, and
+// grading a scanner down for choosing the other reading would test taxonomy
+// rather than detection. Kind on the same asset is the last resort.
 func match(manifest Manifest, document ScanDocument, planted Finding) *ScanFinding {
 	if planted.CVE != nil && *planted.CVE != "" {
 		for index, found := range document.Findings {
@@ -107,6 +111,14 @@ func match(manifest Manifest, document ScanDocument, planted Finding) *ScanFindi
 		}
 
 		return nil
+	}
+
+	if template := templateHint(planted.DetectableBy); template != "" {
+		for index, found := range document.Findings {
+			if strings.EqualFold(found.Template, template) {
+				return &document.Findings[index]
+			}
+		}
 	}
 
 	asset, known := manifest.asset(planted.AssetID)
@@ -127,6 +139,25 @@ func match(manifest Manifest, document ScanDocument, planted Finding) *ScanFindi
 	}
 
 	return nil
+}
+
+// templateHint reads a detector out of the scenario's detectable_by note.
+//
+// The contract's field is prose ("naabu:5432 + service-version fingerprint"),
+// so only the unambiguous form is used: a single engine:template pair with
+// nothing else in it.
+func templateHint(detectableBy string) string {
+	value := strings.TrimSpace(detectableBy)
+	if value == "" || strings.ContainsAny(value, " +,") {
+		return ""
+	}
+
+	engine, template, found := strings.Cut(value, ":")
+	if !found || !strings.EqualFold(engine, "nuclei") {
+		return ""
+	}
+
+	return strings.TrimSpace(template)
 }
 
 // decoyFlags lists findings raised against assets the scenario planted as

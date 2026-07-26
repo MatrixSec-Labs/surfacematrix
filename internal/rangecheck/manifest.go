@@ -17,14 +17,33 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 )
 
-// ManifestVersion is the range-manifest contract version this package reads,
-// vendored from MatrixSec-Labs/handbook contracts/range-manifest.md.
+// ManifestVersion is the newest range-manifest contract this package reads,
+// from MatrixSec-Labs/handbook contracts/range-manifest.md.
+const ManifestVersion = "0.1.1"
+
+// SupportedManifestVersions are the contract versions this build can grade
+// against.
 //
-// A manifest from a newer contract is refused rather than read on a guess: a
-// silently misread answer key grades against the wrong answers.
-const ManifestVersion = "0.1.0"
+// More than one, because the contract's additions are additive by design: a
+// v0.1.0 manifest stays valid, and v0.1.1's segment reachability and
+// attack-path expectations are for the depth consumers rather than for this
+// one. A version outside this list is refused rather than read on a guess —
+// a silently misread answer key grades against the wrong answers.
+var SupportedManifestVersions = []string{"0.1.0", "0.1.1"}
+
+// SupportsManifestVersion reports whether a manifest can be graded here.
+func SupportsManifestVersion(version string) bool {
+	for _, supported := range SupportedManifestVersions {
+		if version == supported {
+			return true
+		}
+	}
+
+	return false
+}
 
 // Manifest is a scenario's ground truth.
 type Manifest struct {
@@ -103,10 +122,10 @@ func LoadManifest(path string) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("parse manifest: %w", err)
 	}
 
-	if manifest.SchemaVersion != ManifestVersion {
+	if !SupportsManifestVersion(manifest.SchemaVersion) {
 		return Manifest{}, fmt.Errorf(
-			"manifest is range-manifest %s, this build reads %s: re-vendor the contract before grading against it",
-			manifest.SchemaVersion, ManifestVersion,
+			"manifest is range-manifest %s, this build grades %s: re-vendor the contract before grading against it",
+			manifest.SchemaVersion, strings.Join(SupportedManifestVersions, "/"),
 		)
 	}
 	if len(manifest.Assets) == 0 || len(manifest.Findings) == 0 {

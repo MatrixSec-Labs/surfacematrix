@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsenum"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/httpx"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/naabu"
@@ -54,6 +55,7 @@ const (
 // all falls back to DefaultEngines.
 type EngineSet struct {
 	Subfinder discovery.Engine
+	DNSEnum   discovery.Engine
 	DNSX      discovery.Engine
 	Naabu     discovery.Engine
 	HTTPX     discovery.Engine
@@ -65,6 +67,7 @@ type EngineSet struct {
 func DefaultEngines() EngineSet {
 	return EngineSet{
 		Subfinder: subfinder.Engine{},
+		DNSEnum:   dnsenum.Engine{},
 		DNSX:      dnsx.Engine{},
 		Naabu:     naabu.Engine{},
 		HTTPX:     httpx.Engine{},
@@ -74,6 +77,7 @@ func DefaultEngines() EngineSet {
 
 func (set EngineSet) isEmpty() bool {
 	return set.Subfinder == nil &&
+		set.DNSEnum == nil &&
 		set.DNSX == nil &&
 		set.Naabu == nil &&
 		set.HTTPX == nil &&
@@ -180,21 +184,27 @@ func New(options Options) *Pipeline {
 // runState carries the per-stage input sets across the pipeline.
 type runState struct {
 	hostnames *valueSet // seed domains/subdomains plus discovered hostnames
-	scopes    *valueSet // seed IPs, CIDRs and ASNs
-	liveHosts *valueSet // hosts with an observed open port
-	urls      *valueSet // web endpoints observed by the web probe
-	excluded  map[string]struct{}
-	invalid   map[string]struct{}
+	// requestedHostnames are only the names the operator asked for. Active
+	// enumeration is scoped to these: asking a zone for its contents is a
+	// question about somebody's domain, and the only domains this scan may
+	// ask about are the ones it was pointed at.
+	requestedHostnames *valueSet
+	scopes             *valueSet // seed IPs, CIDRs and ASNs
+	liveHosts          *valueSet // hosts with an observed open port
+	urls               *valueSet // web endpoints observed by the web probe
+	excluded           map[string]struct{}
+	invalid            map[string]struct{}
 }
 
 func newRunState() *runState {
 	return &runState{
-		hostnames: newValueSet(),
-		scopes:    newValueSet(),
-		liveHosts: newValueSet(),
-		urls:      newValueSet(),
-		excluded:  make(map[string]struct{}),
-		invalid:   make(map[string]struct{}),
+		hostnames:          newValueSet(),
+		requestedHostnames: newValueSet(),
+		scopes:             newValueSet(),
+		liveHosts:          newValueSet(),
+		urls:               newValueSet(),
+		excluded:           make(map[string]struct{}),
+		invalid:            make(map[string]struct{}),
 	}
 }
 
@@ -209,6 +219,11 @@ type stage struct {
 func goldenPath(engines EngineSet) []stage {
 	return []stage{
 		{StageSubdomainEnumeration, engines.Subfinder, subfinderInputs, absorbSubfinder},
+		// Active enumeration runs after the passive pass and before
+		// resolution: it asks the zone about names nobody published, and
+		// whatever it finds is resolved, scanned and probed like any other
+		// discovered host.
+		{StageActiveEnumeration, engines.DNSEnum, dnsenumInputs, absorbDNSEnum},
 		{StageDNSResolution, engines.DNSX, dnsxInputs, absorbDNSX},
 		{StagePortScan, engines.Naabu, naabuInputs, absorbNaabu},
 		{StageWebProbe, engines.HTTPX, httpxInputs, absorbHTTPX},
@@ -290,6 +305,7 @@ func (pipeline *Pipeline) seed(result *Result, state *runState, unified *graph.G
 	for _, accepted := range result.Targets.Accepted {
 		switch accepted.Kind {
 		case target.KindDomain, target.KindSubdomain:
+			state.requestedHostnames.add(accepted.Value)
 			if state.hostnames.add(accepted.Value) {
 				unified.AddAsset(SourceTarget, graph.Asset{Value: accepted.Value})
 			}
@@ -468,6 +484,13 @@ func subfinderInputs(state *runState) []string {
 	return state.hostnames.values()
 }
 
+// dnsenumInputs enumerates the zones the operator asked for, not everything
+// discovered: a zone transfer against a host that merely turned up in a
+// resolution chain is scanning somebody else's domain.
+func dnsenumInputs(state *runState) []string {
+	return state.requestedHostnames.values()
+}
+
 func dnsxInputs(state *runState) []string {
 	return state.hostnames.values()
 }
@@ -511,6 +534,16 @@ func (state *runState) ipScopes() []string {
 // after passing the authorization gate.
 
 func absorbSubfinder(pipeline *Pipeline, result *Result, state *runState, output discovery.Output) {
+	for _, asset := range output.Assets {
+		if value, ok := pipeline.admit(result, state, asset.Value); ok {
+			state.hostnames.add(value)
+		}
+	}
+}
+
+// absorbDNSEnum feeds discovered names back into the scan. A shadow subdomain
+// that is found and then not scanned is a shadow subdomain nobody looked at.
+func absorbDNSEnum(pipeline *Pipeline, result *Result, state *runState, output discovery.Output) {
 	for _, asset := range output.Assets {
 		if value, ok := pipeline.admit(result, state, asset.Value); ok {
 			state.hostnames.add(value)

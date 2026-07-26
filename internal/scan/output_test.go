@@ -233,9 +233,9 @@ func TestWriteTableRendersEverySection(t *testing.T) {
 
 	rendered := buffer.String()
 	for _, want := range []string{
-		"SCAN", "TARGETS (1)", "ASSETS (4)", "SERVICES (2)",
+		"SCAN", "TARGETS (1)", "ASSETS (5)", "SERVICES (2)",
 		"FINDINGS (1)", "WHY THESE RANK FIRST (1)",
-		"RELATIONSHIPS (7)", "STAGES (5)", "NOTES (",
+		"RELATIONSHIPS (8)", "STAGES (6)", "NOTES (",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing section %q:\n%s", want, rendered)
@@ -349,7 +349,7 @@ func TestWriteTableReportsDegradation(t *testing.T) {
 
 	rendered := buffer.String()
 	for _, want := range []string{
-		"degraded (4/5 stages ran)",
+		"degraded (5/6 stages ran)",
 		"skipped-missing-binary",
 		"NOTES (",
 	} {
