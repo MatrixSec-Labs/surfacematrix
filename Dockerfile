@@ -69,8 +69,29 @@ RUN mkdir -p /var/lib/surfacematrix \
     && chown surfacematrix:surfacematrix /var/lib/surfacematrix
 
 USER surfacematrix
+# HOME is set explicitly: nuclei stores its template directory and the config
+# that points at it under HOME, and a build step without it writes them where
+# nothing will look.
+ENV HOME=/home/surfacematrix
 ENV XDG_CACHE_HOME=/var/lib/surfacematrix
 WORKDIR /var/lib/surfacematrix
+
+# nuclei is useless without templates: it exits with "no templates provided
+# for scan". They are fetched at build time rather than on first scan — a scan
+# reaching out to GitHub for templates would make every scan depend on the
+# internet and would quietly break the claim that `feeds update` is the only
+# command that talks to the public network.
+#
+# Fetched here, as this user, rather than copied in from the build stage:
+# nuclei records where its templates live in
+# ~/.config/nuclei/.templates-config.json, so templates moved without that
+# file are templates nuclei cannot find. The check is on that config rather
+# than a directory path, because the install location is nuclei's to choose.
+ARG WITH_ENGINES=true
+RUN if [ "${WITH_ENGINES}" = "true" ]; then \
+      nuclei -update-templates >/dev/null 2>&1; \
+      test -s "${HOME}/.config/nuclei/.templates-config.json" ; \
+    fi
 
 ENTRYPOINT ["surfacematrix"]
 CMD ["--help"]
