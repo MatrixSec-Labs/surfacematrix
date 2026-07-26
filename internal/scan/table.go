@@ -199,7 +199,7 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 	for _, scored := range result.Findings {
 		record := scored.Record
 		rows = append(rows, []string{
-			scored.Risk.Tier.String(),
+			tierCell(scored.Risk),
 			strconv.FormatFloat(scored.Risk.Score, 'f', 1, 64),
 			text(string(scored.Lifecycle.State)),
 			text(record.Finding.Severity),
@@ -225,6 +225,23 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 		},
 		rows,
 	)
+}
+
+// tierCell marks a tier that a verifier decided rather than the heuristics.
+//
+// Without it a KEV-listed exposure sitting in P3 reads as a bug in the
+// ranking. The mark says the demotion was somebody's tested verdict; the
+// rationale below the table says whose.
+func tierCell(risk prioritize.RiskScore) string {
+	tier := risk.Tier.String()
+	switch risk.Verification.State {
+	case prioritize.VerificationExploitable:
+		return tier + " verified"
+	case prioritize.VerificationNotExploitable:
+		return tier + " verified-not"
+	default:
+		return tier
+	}
 }
 
 // triageCell renders the AI verdict compactly: an empty cell means no model

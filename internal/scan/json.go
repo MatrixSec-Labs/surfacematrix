@@ -193,14 +193,27 @@ type jsonFinding struct {
 // jsonRisk is the explainable ranking of one finding. Factors keep their raw
 // inputs so a consumer can recompute or audit the score.
 type jsonRisk struct {
-	Tier        string          `json:"tier"`
-	Score       float64         `json:"score"`
-	KEV         bool            `json:"kev"`
-	EPSS        *float64        `json:"epss"`
-	Reachable   bool            `json:"reachable"`
-	Shadow      bool            `json:"shadow_asset"`
-	Factors     []jsonFactor    `json:"factors"`
-	Explanation jsonExplanation `json:"explanation"`
+	Tier      string   `json:"tier"`
+	Score     float64  `json:"score"`
+	KEV       bool     `json:"kev"`
+	EPSS      *float64 `json:"epss"`
+	Reachable bool     `json:"reachable"`
+	Shadow    bool     `json:"shadow_asset"`
+	// Verification is present only when a verifier recorded a verdict. It is
+	// the one input that overrides the exploitability heuristics, so it is
+	// reported alongside them rather than buried in the factor details.
+	Verification *jsonVerification `json:"verification,omitempty"`
+	Factors      []jsonFactor      `json:"factors"`
+	Explanation  jsonExplanation   `json:"explanation"`
+}
+
+// jsonVerification is a verifier's verdict: what was decided, by whom, and
+// the replay handle that makes it checkable.
+type jsonVerification struct {
+	State      string `json:"state"`
+	VerifiedBy string `json:"verified_by"`
+	ReplayID   string `json:"replay_id"`
+	VerifiedAt string `json:"verified_at,omitempty"`
 }
 
 // jsonExplanation is the deterministic "why does this rank here" rationale.
@@ -466,6 +479,17 @@ func newJSONRisk(risk prioritize.RiskScore, explanation prioritize.Explanation) 
 	if risk.HasEPSS {
 		epss := risk.EPSS
 		converted.EPSS = &epss
+	}
+	if risk.Verification.Verified() {
+		verification := jsonVerification{
+			State:      risk.Verification.State,
+			VerifiedBy: risk.Verification.VerifiedBy,
+			ReplayID:   risk.Verification.ReplayID,
+		}
+		if !risk.Verification.VerifiedAt.IsZero() {
+			verification.VerifiedAt = risk.Verification.VerifiedAt.UTC().Format(time.RFC3339)
+		}
+		converted.Verification = &verification
 	}
 
 	for _, factor := range risk.Factors {

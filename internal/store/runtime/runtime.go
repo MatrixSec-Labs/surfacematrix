@@ -316,6 +316,26 @@ func findingFrom(finding data.Finding) store.Finding {
 		Factors:      nonNilAttributes(finding.Factors),
 		FirstSeen:    finding.FirstSeen,
 		LastSeen:     finding.LastSeen,
+		Verification: verificationFrom(finding.Verification),
+	}
+}
+
+// verificationFrom carries a verifier's verdict across, and drops one that
+// says nothing.
+//
+// An explicitly unverified state is the same as no state at all, and keeping
+// it would make "we have evidence" true for a finding nobody has looked at.
+func verificationFrom(verification *data.Verification) *store.Verification {
+	if verification == nil || verification.State == "" ||
+		verification.State == data.StateUnverified {
+		return nil
+	}
+
+	return &store.Verification{
+		State:      verification.State,
+		VerifiedBy: verification.VerifiedBy,
+		ReplayID:   verification.ReplayID,
+		VerifiedAt: verification.VerifiedAt,
 	}
 }
 

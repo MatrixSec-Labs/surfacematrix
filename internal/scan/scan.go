@@ -222,6 +222,18 @@ func goldenPath(engines EngineSet) []stage {
 // the remaining stages continue with whatever input is available. Run returns
 // ErrNoTargets when nothing is scannable, and the context error when the scan
 // is canceled or times out; in both cases the partial Result is still returned.
+// history is what previous scans and other tools left behind: the lifecycle
+// baseline, and any verdicts a verifier recorded against a finding.
+//
+// The two are kept apart because they answer different questions. The
+// baseline says what state an exposure was in last time; a verification says
+// whether anybody has actually tried to exploit it. An exposure can be open
+// and verified, or fixed and never verified.
+type history struct {
+	baseline      *lifecycle.Baseline
+	verifications map[string]prioritize.Verification
+}
+
 func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result, error) {
 	result := Result{StartedAt: pipeline.now()}
 	result.Targets.Requested = append([]string(nil), rawTargets...)
@@ -230,9 +242,9 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	// The rescan baseline comes from the store, so a rescan works against
 	// whatever backend is wired in rather than against a file this process
 	// happens to hold.
-	baseline, err := pipeline.baselineFromStore(ctx)
+	previous, err := pipeline.historyFromStore(ctx)
 	if err != nil {
-		return pipeline.finishWithoutStore(ctx, result, unified, nil),
+		return pipeline.finishWithoutStore(ctx, result, unified, history{}),
 			fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 
@@ -243,7 +255,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	result.Targets.Invalid = append(invalid, filtered.Invalid...)
 
 	if len(filtered.Accepted) == 0 {
-		finished, storeErr := pipeline.finish(ctx, result, unified, baseline)
+		finished, storeErr := pipeline.finish(ctx, result, unified, previous)
 
 		return finished, errors.Join(ErrNoTargets, storeErr)
 	}
@@ -253,7 +265,7 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 
 	for _, current := range goldenPath(pipeline.engines) {
 		if err := ctx.Err(); err != nil {
-			return pipeline.finishWithoutStore(ctx, result, unified, baseline), err
+			return pipeline.finishWithoutStore(ctx, result, unified, previous), err
 		}
 
 		output, report := pipeline.runStage(ctx, current, current.inputs(state))
@@ -265,10 +277,10 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	}
 
 	if err := ctx.Err(); err != nil {
-		return pipeline.finishWithoutStore(ctx, result, unified, baseline), err
+		return pipeline.finishWithoutStore(ctx, result, unified, previous), err
 	}
 
-	return pipeline.finish(ctx, result, unified, baseline)
+	return pipeline.finish(ctx, result, unified, previous)
 }
 
 // seed turns the accepted targets into the initial engine inputs and into the
@@ -387,9 +399,9 @@ func (pipeline *Pipeline) finish(
 	ctx context.Context,
 	result Result,
 	unified *graph.Graph,
-	baseline *lifecycle.Baseline,
+	previous history,
 ) (Result, error) {
-	finished := pipeline.finishWithoutStore(ctx, result, unified, baseline)
+	finished := pipeline.finishWithoutStore(ctx, result, unified, previous)
 	if err := pipeline.persist(ctx, &finished); err != nil {
 		return finished, err
 	}
@@ -405,7 +417,7 @@ func (pipeline *Pipeline) finishWithoutStore(
 	ctx context.Context,
 	result Result,
 	unified *graph.Graph,
-	baseline *lifecycle.Baseline,
+	previous history,
 ) Result {
 	unified.Derive()
 	result.Assets = unified.AssetRecords()
@@ -421,11 +433,15 @@ func (pipeline *Pipeline) finishWithoutStore(
 		Findings:        unified.FindingRecords(),
 		Services:        result.Services,
 		RequestedAssets: requested,
+		// Verification evidence comes from whoever did the verifying, read
+		// back through the store. A scan finds exposures; it does not try
+		// them.
+		Verifications: previous.verifications,
 	})
 
 	// The lifecycle is computed against the scan's own start time, so a
 	// rerun of the same fixtures produces identical timestamps.
-	changes := lifecycle.Diff(baseline, lifecycleRecords(scored), result.StartedAt)
+	changes := lifecycle.Diff(previous.baseline, lifecycleRecords(scored), result.StartedAt)
 	result.Findings = make([]ScannedFinding, 0, len(scored))
 	for index, finding := range scored {
 		result.Findings = append(result.Findings, ScannedFinding{
