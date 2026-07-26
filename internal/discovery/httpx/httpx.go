@@ -29,6 +29,9 @@ type Config struct {
 	// Timeout is passed to httpx's -timeout option, rounded up to whole
 	// seconds. Process-level cancellation and deadlines still come from ctx.
 	Timeout time.Duration
+	// Resolvers are passed to httpx's -r option. Empty leaves it on its own
+	// defaults, which cannot see a private zone.
+	Resolvers []string
 	// ExtraArgs are appended before the required output and target-file
 	// options.
 	ExtraArgs []string
@@ -149,6 +152,9 @@ func buildArgs(targetFilePath string, config Config) []string {
 			seconds++
 		}
 		args = append(args, "-timeout", strconv.FormatInt(int64(seconds), 10))
+	}
+	if len(config.Resolvers) > 0 {
+		args = append(args, "-r", strings.Join(config.Resolvers, ","))
 	}
 	args = append(args, config.ExtraArgs...)
 	args = append(args, "-json", "-silent", "-l", targetFilePath)

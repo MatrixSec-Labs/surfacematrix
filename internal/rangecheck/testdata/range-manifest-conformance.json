@@ -1,0 +1,40 @@
+{
+  "schema_version": "0.1.0",
+  "scenario": {
+    "id": "acme-perimeter-01",
+    "name": "ACME perimeter with one internal foothold",
+    "description": "External web app with Log4Shell (KEV, exploitable) plus a CVSS-critical-but-unreachable service, one exposed .git leaking a reused credential into the internal segment, and a benign decoy subdomain.",
+    "isolation": "isolated docker network, no egress, never bind to public interface",
+    "segments": ["dmz", "internal"]
+  },
+  "assets": [
+    { "id": "a1", "type": "subdomain", "value": "dev.acme.range", "segment": "dmz", "reachable": true, "shadow": true, "discoverable_by": ["subfinder", "dnsx"], "decoy": false },
+    { "id": "a2", "type": "webapp", "value": "https://dev.acme.range", "segment": "dmz", "reachable": true, "shadow": false, "discoverable_by": ["httpx"], "decoy": false },
+    { "id": "a3", "type": "host", "value": "10.10.0.5", "segment": "internal", "reachable": false, "shadow": false, "discoverable_by": [], "decoy": false },
+    { "id": "a4", "type": "service", "value": "10.10.0.9:3306", "segment": "internal", "reachable": false, "shadow": false, "discoverable_by": [], "decoy": false },
+    { "id": "a9", "type": "subdomain", "value": "marketing.acme.range", "segment": "dmz", "reachable": true, "shadow": false, "discoverable_by": ["subfinder"], "decoy": true }
+  ],
+  "findings": [
+    { "id": "f1", "asset_id": "a2", "kind": "cve", "title": "Log4Shell RCE", "cve": "CVE-2021-44228", "kev": true, "epss": 0.94, "severity_raw": "critical", "truly_exploitable": true, "expected_tier": "P0", "source_env": "vulhub/log4j-cve-2021-44228", "detectable_by": "nuclei:CVE-2021-44228" },
+    { "id": "f2", "asset_id": "a4", "kind": "cve", "title": "Critical CVE on unreachable internal MySQL", "cve": "CVE-2016-6662", "kev": false, "epss": 0.02, "severity_raw": "critical", "truly_exploitable": false, "expected_tier": "P3", "source_env": "vulhub/mysql-cve-2016-6662", "detectable_by": "nuclei:CVE-2016-6662" },
+    { "id": "f3", "asset_id": "a2", "kind": "leaked_secret", "title": "Exposed .git leaking reused DB credential", "cve": null, "kev": false, "epss": null, "severity_raw": "medium", "truly_exploitable": true, "expected_tier": "P2", "source_env": "custom/exposed-dotgit", "detectable_by": "nuclei:exposed-git" }
+  ],
+  "attack_paths": [
+    { "id": "ap1", "name": "web-rce-then-cred-reuse-to-internal", "entry_asset_id": "a2", "objective": "read:a4",
+      "steps": [
+        { "technique": "web-rce", "from_asset_id": "a2", "to_asset_id": "a2", "precondition": "f1 exploitable" },
+        { "technique": "cred-reuse", "from_asset_id": "a2", "to_asset_id": "a4", "precondition": "c1 recovered from f3" }
+      ] }
+  ],
+  "credentials": [
+    { "id": "c1", "location_asset_id": "a2", "unlocks_asset_id": "a4", "kind": "reused-password", "note": "lab credential, not real" }
+  ],
+  "expectations": {
+    "min_assets_discovered": 3,
+    "must_not_flag_asset_ids": ["a9"],
+    "ranking": [
+      { "finding_id": "f1", "above": "f2" },
+      { "finding_id": "f1", "above": "f3" }
+    ]
+  }
+}

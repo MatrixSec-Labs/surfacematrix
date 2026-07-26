@@ -11,6 +11,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/httpx"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/naabu"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
@@ -81,6 +85,7 @@ type scanOptions struct {
 	runtimeURL    string
 	drafts        int
 	minConfidence float64
+	resolvers     []string
 	feeds         feedsOptions
 }
 
@@ -105,6 +110,8 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"including targets discovered mid-scan.\n\n" +
 			"Pass --baseline with a previous scan's --json output to report what " +
 			"is new, what came back after being fixed, and what is gone.\n\n" +
+			"Discovery uses the engines' own public resolvers unless --resolvers " +
+			"names yours, which is what an internal or split-horizon zone needs.\n\n" +
 			"AI triage runs only when " + triage.EnvURL + ", " + triage.EnvProvider +
 			" and " + triage.EnvModel + " are set, and every model call goes " +
 			"through the Matrix AI Gateway. Without them the scan is unchanged " +
@@ -162,9 +169,34 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"Move findings the model is at least this confident are false positives into a "+
 			"separate list (0 keeps every finding, which is the default)",
 	)
+	command.Flags().StringSliceVar(
+		&options.resolvers,
+		"resolvers",
+		nil,
+		"DNS resolvers the discovery engines must use (comma separated). Required to "+
+			"scan a zone your own DNS is authoritative for: without it the engines "+
+			"use their bundled public resolvers, which have never heard of it",
+	)
 	addFeedFileFlags(command, &options.feeds)
 
 	return command
+}
+
+// engineConfigs turns the operator's resolver choice into per-engine
+// configuration.
+//
+// Only the engines that actually query DNS get it. Handing it to the others
+// would be a lie about what the setting does.
+func engineConfigs(resolvers []string) map[string]discovery.EngineConfig {
+	if len(resolvers) == 0 {
+		return nil
+	}
+
+	return map[string]discovery.EngineConfig{
+		"dnsx":  dnsx.Config{Resolvers: resolvers},
+		"naabu": naabu.Config{Resolvers: resolvers},
+		"httpx": httpx.Config{Resolvers: resolvers},
+	}
 }
 
 func runScan(
@@ -224,6 +256,7 @@ func runScan(
 	}
 
 	pipeline := deps.newPipeline(scan.Options{
+		Configs:       engineConfigs(options.resolvers),
 		Exclusions:    exclusions,
 		Feeds:         exploitability,
 		Store:         backend,

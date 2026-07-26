@@ -150,10 +150,20 @@ not-json
 
 func TestEngineRunWithFixtureBinary(t *testing.T) {
 	fixtureDirectory := t.TempDir()
+	// The fixture records the target list as well as the arguments. dnsx
+	// takes hosts to resolve through -l; passing them as -d, which is the
+	// bruteforce entry point, makes the real binary exit with "missing
+	// wordlist" — and a fixture that accepts anything is exactly how that
+	// went unnoticed.
 	writeExecutableFixture(t, fixtureDirectory, "dnsx", `#!/bin/sh
 : > "${DNSX_ARGS_FILE}"
+previous=""
 for arg in "$@"; do
     printf '%s\n' "$arg" >> "${DNSX_ARGS_FILE}"
+    if [ "${previous}" = "-l" ]; then
+        cp "$arg" "${DNSX_TARGETS_FILE}"
+    fi
+    previous="$arg"
 done
 printf 'fixture diagnostic\n' >&2
 printf '%s\n' \
@@ -164,16 +174,18 @@ printf '%s\n' \
 	t.Setenv("PATH", fixtureDirectory+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	tests := []struct {
-		name     string
-		targets  []string
-		config   discovery.EngineConfig
-		wantArgs []string
+		name        string
+		targets     []string
+		config      discovery.EngineConfig
+		wantArgs    []string
+		wantTargets []string
 	}{
 		{
-			name:     "single target uses defaults",
-			targets:  []string{"example.test"},
-			config:   nil,
-			wantArgs: []string{"-json", "-silent", "-d", "example.test"},
+			name:        "single target uses defaults",
+			targets:     []string{"example.test"},
+			config:      nil,
+			wantArgs:    []string{"-json", "-silent", "-l"},
+			wantTargets: []string{"example.test"},
 		},
 		{
 			name:    "multiple targets and configured timeout",
@@ -185,17 +197,31 @@ printf '%s\n' \
 			wantArgs: []string{
 				"-timeout", "2",
 				"-retry", "1",
-				"-json", "-silent",
-				"-d", "example.test",
-				"-d", "example.org",
+				"-json", "-silent", "-l",
 			},
+			wantTargets: []string{"example.test", "example.org"},
+		},
+		{
+			name:    "configured resolvers reach the engine",
+			targets: []string{"internal.test"},
+			config: &Config{
+				Resolvers: []string{"10.0.0.53", "10.0.0.54"},
+			},
+			wantArgs: []string{
+				"-r", "10.0.0.53,10.0.0.54",
+				"-json", "-silent", "-l",
+			},
+			wantTargets: []string{"internal.test"},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			argsFile := filepath.Join(t.TempDir(), "args")
+			workDirectory := t.TempDir()
+			argsFile := filepath.Join(workDirectory, "args")
+			targetsFile := filepath.Join(workDirectory, "targets")
 			t.Setenv("DNSX_ARGS_FILE", argsFile)
+			t.Setenv("DNSX_TARGETS_FILE", targetsFile)
 
 			result, err := (Engine{}).Run(context.Background(), test.targets, test.config)
 			if err != nil {
@@ -240,8 +266,25 @@ printf '%s\n' \
 				t.Fatalf("read fixture arguments: %v", err)
 			}
 			gotArgs := strings.Split(strings.TrimSpace(string(argsBytes)), "\n")
-			if !reflect.DeepEqual(gotArgs, test.wantArgs) {
-				t.Errorf("dnsx args = %#v, want %#v", gotArgs, test.wantArgs)
+			// The last argument is the temporary list file's path, which
+			// changes every run.
+			if len(gotArgs) != len(test.wantArgs)+1 {
+				t.Fatalf("dnsx args = %#v, want %#v plus a list file", gotArgs, test.wantArgs)
+			}
+			if !reflect.DeepEqual(gotArgs[:len(test.wantArgs)], test.wantArgs) {
+				t.Errorf("dnsx args = %#v, want %#v", gotArgs[:len(test.wantArgs)], test.wantArgs)
+			}
+
+			targetBytes, err := os.ReadFile(targetsFile)
+			if err != nil {
+				t.Fatalf("read fixture target list: %v", err)
+			}
+			gotTargets := strings.Split(strings.TrimSpace(string(targetBytes)), "\n")
+			if !reflect.DeepEqual(gotTargets, test.wantTargets) {
+				t.Errorf("dnsx target list = %#v, want %#v", gotTargets, test.wantTargets)
+			}
+			if _, err := os.Stat(gotArgs[len(gotArgs)-1]); !os.IsNotExist(err) {
+				t.Errorf("the target list file outlived the scan: %v", err)
 			}
 		})
 	}
