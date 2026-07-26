@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,11 @@ type Config struct {
 	// Timeout is passed to dnsx's -timeout option, rounded up to whole
 	// seconds. Process-level cancellation and deadlines still come from ctx.
 	Timeout time.Duration
+	// Resolvers are passed to dnsx's -r option. Empty leaves dnsx on its own
+	// bundled public resolvers, which is the right default for internet-facing
+	// targets and useless for a private zone: an operator scanning names their
+	// own DNS is authoritative for has to be able to say so.
+	Resolvers []string
 	// ExtraArgs are appended before the required output and target options.
 	ExtraArgs []string
 }
@@ -54,14 +60,58 @@ func (engine Engine) Run(
 	ctx context.Context,
 	targets []string,
 	engineConfig discovery.EngineConfig,
-) (discovery.EngineResult, error) {
+) (result discovery.EngineResult, returnErr error) {
+	if len(targets) == 0 {
+		return discovery.EngineResult{}, nil
+	}
+
 	config, err := configFrom(engineConfig)
 	if err != nil {
 		return discovery.EngineResult{}, err
 	}
 
-	commandResult, err := (discovery.Executor{}).Run(ctx, engine.BinaryName(), buildArgs(targets, config)...)
-	result := discovery.EngineResult{Stderr: commandResult.Stderr}
+	// Hosts to resolve go in a list file, not in -d: dnsx's -d is the
+	// bruteforce entry point and refuses to run without a wordlist, so a scan
+	// that passed its targets that way resolved nothing at all.
+	targetFile, err := os.CreateTemp("", "surfacematrix-dnsx-targets-*")
+	if err != nil {
+		return discovery.EngineResult{}, fmt.Errorf("create dnsx target file: %w", err)
+	}
+	targetFilePath := targetFile.Name()
+	defer func() {
+		removeErr := os.Remove(targetFilePath)
+		if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			returnErr = errors.Join(
+				returnErr,
+				fmt.Errorf("remove dnsx target file %q: %w", targetFilePath, removeErr),
+			)
+		}
+	}()
+
+	for _, target := range targets {
+		if _, err := fmt.Fprintln(targetFile, target); err != nil {
+			closeErr := targetFile.Close()
+
+			return discovery.EngineResult{}, errors.Join(
+				fmt.Errorf("write dnsx target file %q: %w", targetFilePath, err),
+				wrapCloseError(targetFilePath, closeErr),
+			)
+		}
+	}
+	if err := targetFile.Close(); err != nil {
+		return discovery.EngineResult{}, fmt.Errorf(
+			"close dnsx target file %q: %w",
+			targetFilePath,
+			err,
+		)
+	}
+
+	commandResult, err := (discovery.Executor{}).Run(
+		ctx,
+		engine.BinaryName(),
+		buildArgs(targetFilePath, config)...,
+	)
+	result = discovery.EngineResult{Stderr: commandResult.Stderr}
 	if err != nil {
 		return result, err
 	}
@@ -75,6 +125,16 @@ func (engine Engine) Run(
 	}
 
 	return result, nil
+}
+
+// wrapCloseError keeps a close failure from being lost behind the write
+// failure that preceded it.
+func wrapCloseError(path string, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	return fmt.Errorf("close dnsx target file %q: %w", path, err)
 }
 
 func configFrom(engineConfig discovery.EngineConfig) (Config, error) {
@@ -93,8 +153,8 @@ func configFrom(engineConfig discovery.EngineConfig) (Config, error) {
 	}
 }
 
-func buildArgs(targets []string, config Config) []string {
-	args := make([]string, 0, 2+len(config.ExtraArgs)+2*len(targets))
+func buildArgs(targetFilePath string, config Config) []string {
+	args := make([]string, 0, len(config.ExtraArgs)+8)
 	if config.Timeout > 0 {
 		seconds := config.Timeout / time.Second
 		if config.Timeout%time.Second != 0 {
@@ -102,11 +162,11 @@ func buildArgs(targets []string, config Config) []string {
 		}
 		args = append(args, "-timeout", strconv.FormatInt(int64(seconds), 10))
 	}
-	args = append(args, config.ExtraArgs...)
-	args = append(args, "-json", "-silent")
-	for _, target := range targets {
-		args = append(args, "-d", target)
+	if len(config.Resolvers) > 0 {
+		args = append(args, "-r", strings.Join(config.Resolvers, ","))
 	}
+	args = append(args, config.ExtraArgs...)
+	args = append(args, "-json", "-silent", "-l", targetFilePath)
 
 	return args
 }

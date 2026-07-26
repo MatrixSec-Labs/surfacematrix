@@ -291,3 +291,16 @@ func writeExecutableFixture(t *testing.T, directory, name, contents string) {
 		t.Fatalf("write executable fixture %q: %v", name, err)
 	}
 }
+
+// Resolvers are how an operator points a scan at their own DNS. A port scan
+// of a private zone that quietly used public resolvers would scan nothing.
+func TestBuildArgsCarriesResolvers(t *testing.T) {
+	args := buildArgs([]string{"internal.test"}, Config{
+		Resolvers: []string{"10.0.0.53", "10.0.0.54"},
+	})
+
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-r 10.0.0.53,10.0.0.54") {
+		t.Errorf("naabu args = %q, want the configured resolvers", joined)
+	}
+}
