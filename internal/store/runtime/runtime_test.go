@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store/runtime"
@@ -330,5 +331,91 @@ func TestBearerTokenIsSent(t *testing.T) {
 
 	if got := <-authorization; got != "Bearer secret-token" {
 		t.Errorf("Authorization = %q, want the bearer token", got)
+	}
+}
+
+// TestVerificationCrossesTheAdapter covers the field data-model v0.3 added:
+// it has to survive the trip from the runtime's JSON to the ranking engine,
+// and a state that says nothing has to arrive as nothing.
+func TestVerificationCrossesTheAdapter(t *testing.T) {
+	testCases := []struct {
+		name             string
+		verification     string
+		wantVerification *store.Verification
+	}{
+		{
+			name: "verified exploitable arrives with its provenance",
+			verification: `{"state":"verified_exploitable","verified_by":"adversarymatrix",` +
+				`"replay_id":"rpl_7f3c","verified_at":"2026-07-26T09:00:00Z"}`,
+			wantVerification: &store.Verification{
+				State:      store.VerificationExploitable,
+				VerifiedBy: "adversarymatrix",
+				ReplayID:   "rpl_7f3c",
+				VerifiedAt: time.Date(2026, time.July, 26, 9, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name: "verified not exploitable arrives too",
+			verification: `{"state":"verified_not_exploitable","verified_by":"adversarymatrix",` +
+				`"replay_id":"rpl_0001","verified_at":"2026-07-26T09:00:00Z"}`,
+			wantVerification: &store.Verification{
+				State:      store.VerificationNotExploitable,
+				VerifiedBy: "adversarymatrix",
+				ReplayID:   "rpl_0001",
+				VerifiedAt: time.Date(2026, time.July, 26, 9, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			// "unverified" and "absent" are the same fact: nobody looked.
+			// Carrying it as a value would make every finding look reviewed.
+			name:         "an explicit unverified state arrives as no evidence",
+			verification: `{"state":"unverified","verified_by":"","replay_id":""}`,
+		},
+		{
+			name:         "a v0.2 backend sends no field at all",
+			verification: `null`,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := `{"id":"f1","asset_id":"a1","kind":"cve","title":"finding",` +
+				`"source_engine":"nuclei","dedup_key":"abc","severity_raw":"critical",` +
+				`"template_id":"t","status":"open","first_seen":"2026-07-01T00:00:00Z",` +
+				`"last_seen":"2026-07-26T00:00:00Z","verification":` + testCase.verification + `}`
+
+			server := httptest.NewServer(http.HandlerFunc(
+				func(writer http.ResponseWriter, _ *http.Request) {
+					writer.Header().Set("Content-Type", "application/json")
+					_, _ = writer.Write([]byte(body))
+				},
+			))
+			t.Cleanup(server.Close)
+
+			backend, err := runtime.New(runtime.Config{
+				BaseURL:    server.URL,
+				HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatalf("build runtime store: %v", err)
+			}
+
+			finding, err := backend.GetFinding(context.Background(), "f1")
+			if err != nil {
+				t.Fatalf("get finding: %v", err)
+			}
+
+			switch {
+			case testCase.wantVerification == nil && finding.Verification != nil:
+				t.Errorf("verification = %+v, want none", *finding.Verification)
+			case testCase.wantVerification != nil && finding.Verification == nil:
+				t.Error("verification is missing, want the verifier's verdict")
+			case testCase.wantVerification != nil:
+				if *finding.Verification != *testCase.wantVerification {
+					t.Errorf("verification = %+v, want %+v",
+						*finding.Verification, *testCase.wantVerification)
+				}
+			}
+		})
 	}
 }

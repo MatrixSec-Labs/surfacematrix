@@ -266,7 +266,7 @@ func (pipeline *Pipeline) persistFixed(
 // four-state diff is exact. It has no field for how many times an exposure
 // has been seen or has returned, so those counters restart; they are
 // reporting detail, not part of the state machine.
-func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Baseline, error) {
+func (pipeline *Pipeline) historyFromStore(ctx context.Context) (history, error) {
 	assets := make(map[string]store.Asset)
 	cursor := ""
 	for {
@@ -275,7 +275,7 @@ func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Bas
 			Cursor: cursor,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read stored assets: %w", err)
+			return history{}, fmt.Errorf("read stored assets: %w", err)
 		}
 		for _, asset := range page.Items {
 			assets[asset.ID] = asset
@@ -288,6 +288,7 @@ func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Bas
 	}
 
 	baseline := &lifecycle.Baseline{Entries: make(map[string]lifecycle.Entry)}
+	verifications := make(map[string]prioritize.Verification)
 	cursor = ""
 	for {
 		page, err := pipeline.store.ListFindings(ctx, store.FindingFilter{
@@ -295,7 +296,7 @@ func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Bas
 			Cursor: cursor,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read stored findings: %w", err)
+			return history{}, fmt.Errorf("read stored findings: %w", err)
 		}
 
 		for _, finding := range page.Items {
@@ -330,6 +331,9 @@ func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Bas
 			}
 
 			baseline.Entries[finding.DedupKey] = entry
+			if verification, ok := verificationFrom(finding.Verification); ok {
+				verifications[finding.DedupKey] = verification
+			}
 		}
 
 		cursor = page.NextCursor
@@ -341,10 +345,41 @@ func (pipeline *Pipeline) baselineFromStore(ctx context.Context) (*lifecycle.Bas
 	if len(baseline.Entries) == 0 {
 		// An empty store is a first scan, not a scan where everything
 		// vanished.
-		return nil, nil
+		return history{}, nil
 	}
 
-	return baseline, nil
+	return history{baseline: baseline, verifications: verifications}, nil
+}
+
+// verificationFrom converts a stored verdict for the ranking engine, dropping
+// one that carries no evidence.
+//
+// A verdict with no replay handle is refused rather than trusted: it claims
+// somebody verified this and offers no way to check, and this is the input
+// that overrides KEV. The same rule the AI layer applies to a model verdict
+// applies here, for the same reason.
+func verificationFrom(verification *store.Verification) (prioritize.Verification, bool) {
+	if verification == nil {
+		return prioritize.Verification{}, false
+	}
+
+	switch verification.State {
+	case store.VerificationExploitable, store.VerificationNotExploitable:
+	default:
+		return prioritize.Verification{}, false
+	}
+
+	if strings.TrimSpace(verification.ReplayID) == "" ||
+		strings.TrimSpace(verification.VerifiedBy) == "" {
+		return prioritize.Verification{}, false
+	}
+
+	return prioritize.Verification{
+		State:      verification.State,
+		VerifiedBy: verification.VerifiedBy,
+		ReplayID:   verification.ReplayID,
+		VerifiedAt: verification.VerifiedAt,
+	}, true
 }
 
 // SeedStore writes a baseline document into a store, which is how an

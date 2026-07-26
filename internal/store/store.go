@@ -175,6 +175,30 @@ type FindingUpsert struct {
 	Factors      map[string]any
 }
 
+// Verification states, from data-model v0.3. Verification is orthogonal to
+// the lifecycle status: an open exposure can also be verified exploitable.
+const (
+	// VerificationUnverified is the default: nobody has tried.
+	VerificationUnverified = "unverified"
+	// VerificationExploitable means a verifier reproduced the exposure.
+	VerificationExploitable = "verified_exploitable"
+	// VerificationNotExploitable means a verifier tried and could not.
+	VerificationNotExploitable = "verified_not_exploitable"
+)
+
+// Verification is evidence from a verifier that an exposure is or is not
+// exploitable in this environment.
+//
+// It carries no exploit, no credential and no evidence in the clear: ReplayID
+// points at the verifier's own audited record, which is what makes the claim
+// checkable without this repository holding anything dangerous.
+type Verification struct {
+	State      string
+	VerifiedBy string
+	ReplayID   string
+	VerifiedAt time.Time
+}
+
 // Finding is the contract's Finding response object.
 type Finding struct {
 	ID           string
@@ -192,6 +216,10 @@ type Finding struct {
 	Factors      map[string]any
 	FirstSeen    time.Time
 	LastSeen     time.Time
+	// Verification is nil when the backend predates data-model v0.3 or when
+	// nothing has verified this exposure, which are the same thing to a
+	// consumer: no evidence either way.
+	Verification *Verification
 }
 
 // AssetFilter is the query of GET /v1/data/assets.

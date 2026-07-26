@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
@@ -77,7 +78,37 @@ const (
 
 	BasisNoBusinessContext = "no-business-context"
 	BasisNoAttackPathData  = "no-attack-path-data"
+
+	BasisVerifiedExploitable    = "verified-exploitable"
+	BasisVerifiedNotExploitable = "verified-not-exploitable"
 )
+
+// Verification states, mirroring data-model v0.3.
+const (
+	VerificationUnverified     = "unverified"
+	VerificationExploitable    = "verified_exploitable"
+	VerificationNotExploitable = "verified_not_exploitable"
+)
+
+// Verification is a verifier's verdict on whether an exposure is exploitable
+// in this environment.
+//
+// This is the difference between a catalogue saying an exploit exists
+// somewhere and somebody having reproduced it here. ReplayID points at the
+// verifier's audited record: the claim is checkable without this repository
+// holding an exploit, a credential or any evidence in the clear.
+type Verification struct {
+	State      string
+	VerifiedBy string
+	ReplayID   string
+	VerifiedAt time.Time
+}
+
+// Verified reports whether this verdict carries evidence either way.
+func (verification Verification) Verified() bool {
+	return verification.State == VerificationExploitable ||
+		verification.State == VerificationNotExploitable
+}
 
 // Detail is one raw input preserved behind a factor value.
 type Detail struct {
@@ -112,6 +143,10 @@ type RiskScore struct {
 	HasEPSS   bool
 	Reachable bool
 	Shadow    bool
+	// Verification is the verifier's verdict that decided the tier, when
+	// there was one. Kept on the score so an explanation, an audit and a
+	// recomputation all see the same evidence.
+	Verification Verification
 }
 
 // Factor returns a scoring factor by name.
@@ -249,6 +284,10 @@ type Input struct {
 	// RequestedAssets are the assets the operator asked to scan. Anything
 	// else the scan found is treated as shadow inventory.
 	RequestedAssets []string
+	// Verifications are verifier verdicts by dedup_key, as persisted by
+	// whoever did the verifying. A scan produces findings; it does not
+	// verify them, so this evidence arrives from outside the scan.
+	Verifications map[string]Verification
 }
 
 // Rank scores every finding and returns them ordered by tier, then by score
@@ -284,16 +323,18 @@ func (engine *Engine) Rank(input Input) []ScoredFinding {
 }
 
 func (engine *Engine) score(record graph.FindingRecord, context exposureContext) RiskScore {
-	exploitability := engine.exploitabilityFactor(record.Finding)
+	verification := context.verificationFor(record.DedupKey)
+	exploitability := engine.exploitabilityFactor(record.Finding, verification)
 	exposure := engine.exposureFactor(record.Finding, context)
 	business := engine.businessFactor()
 	attackPath := engine.attackPathFactor()
 
 	score := RiskScore{
-		DedupKey:  record.DedupKey,
-		Factors:   []Factor{exploitability, exposure, business, attackPath},
-		Reachable: isReachable(exposure),
-		Shadow:    context.isShadow(record.Finding.AssetValue),
+		DedupKey:     record.DedupKey,
+		Factors:      []Factor{exploitability, exposure, business, attackPath},
+		Reachable:    isReachable(exposure),
+		Shadow:       context.isShadow(record.Finding.AssetValue),
+		Verification: verification,
 	}
 
 	if _, ok := engine.feeds.KEV(record.Finding.CVE); ok {
@@ -316,7 +357,22 @@ func (engine *Engine) score(record graph.FindingRecord, context exposureContext)
 
 // tier applies the hard rules. Reachability is what separates "an attacker
 // can use this today" from "an attacker would have to get inside first".
+//
+// A verifier's verdict comes first and overrides every heuristic below it,
+// in both directions. KEV, EPSS and severity are all predictions about
+// whether something can be exploited; a verification is a report that
+// somebody tried it here. Evidence outranks prediction, including when the
+// evidence is negative: a KEV-listed, reachable, CVSS-critical exposure that
+// was verified not exploitable in this environment is exactly the noise this
+// product exists to stop an operator from chasing.
 func (engine *Engine) tier(score RiskScore, finding graph.Finding) Tier {
+	switch score.Verification.State {
+	case VerificationExploitable:
+		return TierP0
+	case VerificationNotExploitable:
+		return TierP3
+	}
+
 	switch {
 	case score.KEV && score.Reachable:
 		return TierP0
@@ -336,11 +392,40 @@ func (engine *Engine) tier(score RiskScore, finding graph.Finding) Tier {
 // exploitabilityFactor answers "can this actually be exploited", preferring
 // evidence of real-world exploitation over predicted probability, a working
 // check over a rating, and a rating over nothing.
-func (engine *Engine) exploitabilityFactor(finding graph.Finding) Factor {
+func (engine *Engine) exploitabilityFactor(
+	finding graph.Finding,
+	verification Verification,
+) Factor {
 	factor := Factor{
 		Name:   FactorExploitability,
 		Weight: engine.weights.Exploitability,
 		Basis:  BasisUnknown,
+	}
+
+	// A verdict from somebody who tried it is the strongest evidence there
+	// is, so it settles this factor rather than being averaged with guesses
+	// about the same question. Leaving the factor on KEV while the tier said
+	// "verified not exploitable" would put a contradiction in the score.
+	if verification.Verified() {
+		factor.Available = true
+		factor.Value = 0
+		factor.Basis = BasisVerifiedNotExploitable
+		if verification.State == VerificationExploitable {
+			factor.Value = 1.0
+			factor.Basis = BasisVerifiedExploitable
+		}
+		factor.Details = append(factor.Details,
+			Detail{Key: "verified_by", Value: verification.VerifiedBy},
+			Detail{Key: "replay_id", Value: verification.ReplayID},
+		)
+		if !verification.VerifiedAt.IsZero() {
+			factor.Details = append(factor.Details, Detail{
+				Key:   "verified_at",
+				Value: verification.VerifiedAt.UTC().Format(time.RFC3339),
+			})
+		}
+
+		return factor
 	}
 
 	if entry, ok := engine.feeds.KEV(finding.CVE); ok {
@@ -486,6 +571,7 @@ type exposureContext struct {
 	byAssetAndPort map[string]graph.Service
 	byAsset        map[string][]graph.Service
 	requested      map[string]struct{}
+	verifications  map[string]Verification
 }
 
 func newExposureContext(input Input) exposureContext {
@@ -493,6 +579,7 @@ func newExposureContext(input Input) exposureContext {
 		byAssetAndPort: make(map[string]graph.Service),
 		byAsset:        make(map[string][]graph.Service),
 		requested:      make(map[string]struct{}, len(input.RequestedAssets)),
+		verifications:  input.Verifications,
 	}
 
 	for _, record := range input.Services {
@@ -509,6 +596,18 @@ func newExposureContext(input Input) exposureContext {
 	}
 
 	return context
+}
+
+// verificationFor returns the verdict recorded for a finding, if any. A
+// verdict that says "unverified" is treated as no verdict: it reports that
+// nobody looked, which is what its absence already says.
+func (context exposureContext) verificationFor(dedupKey string) Verification {
+	verification, found := context.verifications[dedupKey]
+	if !found || !verification.Verified() {
+		return Verification{}
+	}
+
+	return verification
 }
 
 // serviceFor resolves the service a finding sits on. A finding without a port

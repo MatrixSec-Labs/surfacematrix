@@ -12,19 +12,22 @@ import (
 // Reason codes are stable machine identifiers for one line of a ranking
 // rationale. Text may be reworded; codes may not.
 const (
-	ReasonKEVListed          = "kev-listed"
-	ReasonEPSSScored         = "epss-scored"
-	ReasonTemplateMatched    = "template-matched"
-	ReasonSeverityOnly       = "severity-only"
-	ReasonNoExploitData      = "no-exploitability-data"
-	ReasonWebReachable       = "web-reachable"
-	ReasonPortReachable      = "port-reachable"
-	ReasonAssetReachable     = "asset-reachable-elsewhere"
-	ReasonNotObserved        = "no-reachability-observed"
-	ReasonShadowAsset        = "shadow-asset"
-	ReasonNoBusinessContext  = "no-business-context"
-	ReasonNoAttackPathData   = "no-attack-path-data"
-	ReasonUnknownFactorBasis = "unexplained-factor"
+	ReasonKEVListed              = "kev-listed"
+	ReasonEPSSScored             = "epss-scored"
+	ReasonTemplateMatched        = "template-matched"
+	ReasonSeverityOnly           = "severity-only"
+	ReasonNoExploitData          = "no-exploitability-data"
+	ReasonWebReachable           = "web-reachable"
+	ReasonPortReachable          = "port-reachable"
+	ReasonAssetReachable         = "asset-reachable-elsewhere"
+	ReasonNotObserved            = "no-reachability-observed"
+	ReasonShadowAsset            = "shadow-asset"
+	ReasonVerifiedExploitable    = "verified-exploitable"
+	ReasonVerifiedNotExploitable = "verified-not-exploitable"
+	ReasonHeuristicsOverridden   = "heuristics-overridden-by-verification"
+	ReasonNoBusinessContext      = "no-business-context"
+	ReasonNoAttackPathData       = "no-attack-path-data"
+	ReasonUnknownFactorBasis     = "unexplained-factor"
 )
 
 // Reason is one line of a ranking rationale: what drove the score, by how
@@ -67,6 +70,13 @@ func (engine *Engine) explain(risk RiskScore, finding scoredFindingContext) Expl
 
 	// Notes follow the scored factors: they qualify a value already counted
 	// above rather than adding one of their own.
+	//
+	// An override is stated explicitly. An operator who knows this CVE is in
+	// the KEV catalogue and sees it ranked P3 is owed the reason in the same
+	// place as the ranking, not in a changelog.
+	if note, overridden := overrideNote(risk); overridden {
+		reasons = append(reasons, note)
+	}
 	if risk.Shadow {
 		reasons = append(reasons, Reason{
 			Code:   ReasonShadowAsset,
@@ -84,6 +94,43 @@ func (engine *Engine) explain(risk RiskScore, finding scoredFindingContext) Expl
 	}
 }
 
+// overrideNote reports where a verifier's verdict contradicts what the
+// heuristics would have said on their own.
+func overrideNote(risk RiskScore) (Reason, bool) {
+	if !risk.Verification.Verified() {
+		return Reason{}, false
+	}
+
+	predicted := risk.KEV || risk.HasEPSS
+	if !predicted {
+		return Reason{}, false
+	}
+
+	basis := "the KEV catalog"
+	if !risk.KEV {
+		basis = fmt.Sprintf("an exploitation probability of %s", formatProbability(risk.EPSS))
+	}
+
+	text := fmt.Sprintf(
+		"%s would have ranked this higher; a verifier tried it here and could not exploit it, "+
+			"so the evidence decides",
+		basis,
+	)
+	if risk.Verification.State == VerificationExploitable {
+		text = fmt.Sprintf(
+			"%s already suggested this; a verifier confirmed it here, which is why it is P0 "+
+				"rather than a prediction",
+			basis,
+		)
+	}
+
+	return Reason{
+		Code:   ReasonHeuristicsOverridden,
+		Factor: FactorExploitability,
+		Text:   text,
+	}, true
+}
+
 // scoredFindingContext is the finding detail the wording needs.
 type scoredFindingContext struct {
 	assetValue string
@@ -96,6 +143,11 @@ func (engine *Engine) headline(risk RiskScore, finding scoredFindingContext) str
 	prefix := fmt.Sprintf("%s · %s", risk.Tier, formatScore(risk.Score))
 
 	switch {
+	case risk.Verification.State == VerificationExploitable:
+		return prefix + " — verified exploitable here" + verifiedBySuffix(risk.Verification)
+	case risk.Verification.State == VerificationNotExploitable:
+		return prefix + " — verified not exploitable here" +
+			verifiedBySuffix(risk.Verification)
 	case risk.Tier == TierP0:
 		return prefix + " — known exploited in the wild, and reachable"
 	case risk.Tier == TierP1 && risk.KEV:
@@ -119,6 +171,21 @@ func (engine *Engine) headline(risk RiskScore, finding scoredFindingContext) str
 	}
 }
 
+// verifiedBySuffix names who verified it, because "verified" without a
+// verifier is an assertion rather than evidence.
+func verifiedBySuffix(verification Verification) string {
+	switch {
+	case verification.VerifiedBy != "" && verification.ReplayID != "":
+		return fmt.Sprintf(" (%s, replay %s)", verification.VerifiedBy, verification.ReplayID)
+	case verification.VerifiedBy != "":
+		return " (" + verification.VerifiedBy + ")"
+	case verification.ReplayID != "":
+		return fmt.Sprintf(" (replay %s)", verification.ReplayID)
+	default:
+		return ""
+	}
+}
+
 func (engine *Engine) factorReason(factor Factor, risk RiskScore) Reason {
 	reason := Reason{
 		Factor:       factor.Name,
@@ -135,6 +202,12 @@ func (engine *Engine) factorReason(factor Factor, risk RiskScore) Reason {
 
 	details := detailMap(factor)
 	switch factor.Basis {
+	case BasisVerifiedExploitable:
+		reason.Code = ReasonVerifiedExploitable
+		reason.Text = verifiedText(details, true)
+	case BasisVerifiedNotExploitable:
+		reason.Code = ReasonVerifiedNotExploitable
+		reason.Text = verifiedText(details, false)
 	case BasisKEV:
 		reason.Code = ReasonKEVListed
 		reason.Text = kevText(details)
@@ -174,6 +247,26 @@ func (engine *Engine) factorReason(factor Factor, risk RiskScore) Reason {
 	}
 
 	return reason
+}
+
+// verifiedText states what was verified, by whom, and where the audit lives.
+func verifiedText(details map[string]string, exploitable bool) string {
+	text := "verified not exploitable in this environment"
+	if exploitable {
+		text = "reproduced here by a verifier, so exploitability is evidence rather than prediction"
+	}
+
+	if by := details["verified_by"]; by != "" {
+		text += ", by " + by
+	}
+	if at := details["verified_at"]; at != "" {
+		text += " on " + at
+	}
+	if replay := details["replay_id"]; replay != "" {
+		text += " (replay " + replay + ")"
+	}
+
+	return text
 }
 
 func kevText(details map[string]string) string {
