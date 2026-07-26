@@ -55,6 +55,24 @@ curl -s 'localhost:8080/v1/data/findings?sort=score_desc' | jq '.items[0]'
 | `POSTGRES_PASSWORD` | `matrix` | A throwaway default. Override it anywhere real. |
 | `WITH_ENGINES` | `true` | The ProjectDiscovery engines are built into the scanner image. `false` builds a smaller image whose discovery stages all report `skipped-missing-binary`. |
 
+## SELinux hosts
+
+The migrations bind mount carries `:z` so the container can read it on
+Fedora/RHEL, where an unlabelled mount from a home directory fails with
+`Permission denied` before PostgreSQL finishes initialising. The relabel is
+shared rather than private because the runtime's own stack mounts the same
+directory.
+
+## Rootless Podman
+
+`podman compose` delegates to the Docker Compose plugin, which needs the
+Podman API socket:
+
+```sh
+systemctl --user start podman.socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
+```
+
 ## Only scan what you are allowed to scan
 
 This stack performs active reconnaissance. Point it at assets you own or are

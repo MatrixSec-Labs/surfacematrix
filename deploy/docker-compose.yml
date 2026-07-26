@@ -30,8 +30,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-matrix}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # The runtime owns its schema; the bundle only mounts it.
-      - ${MATRIX_RUNTIME_PATH:-../../matrix-runtime}/migrations:/docker-entrypoint-initdb.d:ro
+      # The runtime owns its schema; the bundle only mounts it. The :z is a
+      # shared SELinux relabel — without it the container cannot read a
+      # bind mount from a home directory on Fedora/RHEL, which is where this
+      # is most likely to be run. Shared rather than private (:Z) because the
+      # runtime's own stack mounts the same directory.
+      - ${MATRIX_RUNTIME_PATH:-../../matrix-runtime}/migrations:/docker-entrypoint-initdb.d:ro,z
     healthcheck:
       test:
         ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-matrix} -d ${POSTGRES_DB:-matrix}"]
