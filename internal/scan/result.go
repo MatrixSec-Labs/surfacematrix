@@ -23,6 +23,7 @@ const (
 	StagePortScan             = "port-scan"
 	StageWebProbe             = "web-probe"
 	StageExposureDetection    = "exposure-detection"
+	StageVersionMatch         = "version-match"
 )
 
 // StageStatus is the outcome of one pipeline stage. The engine-sourced values
