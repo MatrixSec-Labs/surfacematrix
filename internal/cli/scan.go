@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/MatrixSec-Labs/surfacematrix/internal/cvematch"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsenum"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
@@ -81,16 +83,18 @@ type scanRunner interface {
 }
 
 type scanOptions struct {
-	jsonOutput    bool
-	excludeFile   string
-	baselineFile  string
-	runtimeURL    string
-	drafts        int
-	minConfidence float64
-	resolvers     []string
-	wordlist      string
-	passiveDNS    bool
-	feeds         feedsOptions
+	jsonOutput     bool
+	excludeFile    string
+	baselineFile   string
+	runtimeURL     string
+	drafts         int
+	minConfidence  float64
+	resolvers      []string
+	wordlist       string
+	passiveDNS     bool
+	cveRules       string
+	noVersionMatch bool
+	feeds          feedsOptions
 }
 
 func newScanCommand(deps dependencies) *cobra.Command {
@@ -178,6 +182,20 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"separate list (0 keeps every finding, which is the default)",
 	)
 	command.Flags().StringVar(
+		&options.cveRules,
+		"cve-rules",
+		"",
+		"File of product version ranges to match services against (default: the short "+
+			"built-in ruleset; the scan never fetches these)",
+	)
+	command.Flags().BoolVar(
+		&options.noVersionMatch,
+		"no-version-match",
+		false,
+		"Report only what a check confirmed: do not infer vulnerabilities from the "+
+			"versions services announce",
+	)
+	command.Flags().StringVar(
 		&options.wordlist,
 		"wordlist",
 		"",
@@ -202,6 +220,34 @@ func newScanCommand(deps dependencies) *cobra.Command {
 	addFeedFileFlags(command, &options.feeds)
 
 	return command
+}
+
+// versionMatcher builds the service-version matcher for a scan.
+//
+// The rules ship with the binary and an operator's own file replaces them.
+// Neither path touches the network: this runs on hosts that have none, and a
+// scan that quietly fetched a vulnerability database would break the promise
+// that `feeds update` is the only command which reaches out.
+func versionMatcher(options scanOptions) (*cvematch.Matcher, error) {
+	if options.noVersionMatch {
+		return nil, nil
+	}
+
+	if strings.TrimSpace(options.cveRules) != "" {
+		ruleset, err := cvematch.LoadRuleset(options.cveRules)
+		if err != nil {
+			return nil, err
+		}
+
+		return cvematch.NewMatcher(ruleset), nil
+	}
+
+	ruleset, err := cvematch.Builtin()
+	if err != nil {
+		return nil, err
+	}
+
+	return cvematch.NewMatcher(ruleset), nil
 }
 
 // engineConfigs turns the operator's resolver choice into per-engine
@@ -287,7 +333,13 @@ func runScan(
 		triageConfig.DraftCount = -1
 	}
 
+	matcher, err := versionMatcher(options)
+	if err != nil {
+		return &ExitError{Code: ExitUsage, Err: err}
+	}
+
 	pipeline := deps.newPipeline(scan.Options{
+		Matcher:       matcher,
 		Configs:       engineConfigs(options),
 		Exclusions:    exclusions,
 		Feeds:         exploitability,

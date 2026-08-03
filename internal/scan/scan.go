@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/MatrixSec-Labs/surfacematrix/internal/cvematch"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsenum"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/dnsx"
@@ -99,6 +100,10 @@ type EngineRunner interface {
 // Options configures a Pipeline. The zero value is usable and selects the
 // default engines, a default runner, and the wall clock.
 type Options struct {
+	// Matcher turns service fingerprints into known vulnerabilities. Nil
+	// disables version matching, which is what a scan that only trusts
+	// working checks wants.
+	Matcher       *cvematch.Matcher
 	Engines       EngineSet
 	Configs       map[string]discovery.EngineConfig
 	Runner        EngineRunner
@@ -135,6 +140,7 @@ type Pipeline struct {
 	store         store.Store
 	triage        triage.Triage
 	suppressAbove float64
+	matcher       *cvematch.Matcher
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -178,6 +184,7 @@ func New(options Options) *Pipeline {
 		store:         backend,
 		triage:        options.Triage,
 		suppressAbove: options.SuppressAbove,
+		matcher:       options.Matcher,
 	}
 }
 
@@ -435,6 +442,11 @@ func (pipeline *Pipeline) finishWithoutStore(
 	unified *graph.Graph,
 	previous history,
 ) Result {
+	// Version matching runs on what the probes observed, after every engine
+	// and before the graph is read: its findings are findings like any other,
+	// so they dedupe, rank, persist and carry a lifecycle the same way.
+	pipeline.matchVersions(&result, unified)
+
 	unified.Derive()
 	result.Assets = unified.AssetRecords()
 	result.Services = unified.ServiceRecords()
@@ -607,6 +619,52 @@ func lifecycleRecords(scored []prioritize.ScoredFinding) []lifecycle.Record {
 // mergeOutput folds one stage's output into the unified graph, attributing
 // every record to the engine that produced it so the merge can report which
 // engines saw the same asset, service or exposure.
+// matchVersions turns the services' own fingerprints into known
+// vulnerabilities.
+//
+// Reported as a stage even though no binary runs: an operator comparing two
+// scans needs to see whether this ran and against how many services, and a
+// step that silently contributes findings is a step nobody can audit.
+func (pipeline *Pipeline) matchVersions(result *Result, unified *graph.Graph) {
+	if pipeline.matcher == nil {
+		return
+	}
+
+	started := pipeline.now()
+	services := unified.ServiceRecords()
+	findings := pipeline.matcher.Findings(services)
+
+	for _, finding := range findings {
+		unified.AddFinding(cvematch.SourceEngine, finding)
+	}
+
+	fingerprinted := 0
+	for _, record := range services {
+		if len(cvematch.FingerprintsOf(record.Service)) > 0 {
+			fingerprinted++
+		}
+	}
+
+	report := StageReport{
+		Stage:    StageVersionMatch,
+		Engine:   cvematch.SourceEngine,
+		Status:   StageStatusOK,
+		Inputs:   fingerprinted,
+		Findings: len(findings),
+		Duration: pipeline.now().Sub(started),
+		Reason: fmt.Sprintf("%d rules from %s",
+			pipeline.matcher.Rules(), pipeline.matcher.Source()),
+	}
+	if fingerprinted == 0 {
+		// Nothing announced a version, so nothing could be concluded. That is
+		// not the same as a clean result.
+		report.Status = StageStatusSkippedNoInput
+		report.Reason = "no service announced a product version"
+	}
+
+	result.Stages = append(result.Stages, report)
+}
+
 func mergeOutput(unified *graph.Graph, engine string, output discovery.Output) {
 	source := engine
 	if source == "" {
