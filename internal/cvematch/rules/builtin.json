@@ -1,0 +1,134 @@
+{
+  "schema_version": "0.1",
+  "source": "surfacematrix built-in ruleset",
+  "rules": [
+    {
+      "product": "Apache Solr",
+      "aliases": ["solr", "apache solr"],
+      "cve": "CVE-2021-44228",
+      "introduced": "7.4.0",
+      "fixed": "8.11.1",
+      "severity": "critical",
+      "title": "Log4Shell: remote code execution through the bundled Log4j2",
+      "note": "Solr 7.4.0 through 8.11.0 ship an affected Log4j2; 8.11.1 is the fix. A deployment that replaced or patched log4j-core without changing the Solr version is not affected, and the version alone cannot tell."
+    },
+    {
+      "product": "Apache HTTP Server",
+      "aliases": ["apache", "httpd", "apache httpd", "apache http server"],
+      "cve": "CVE-2021-41773",
+      "introduced": "2.4.49",
+      "fixed": "2.4.50",
+      "severity": "critical",
+      "title": "Path traversal and remote code execution in mod_cgi aliases",
+      "note": "Affects 2.4.49 only. Exploitation also requires the traversal to reach a directory that is not access-controlled."
+    },
+    {
+      "product": "Apache HTTP Server",
+      "aliases": ["apache", "httpd", "apache httpd", "apache http server"],
+      "cve": "CVE-2021-42013",
+      "introduced": "2.4.49",
+      "fixed": "2.4.51",
+      "severity": "critical",
+      "title": "Path traversal and remote code execution: incomplete fix for CVE-2021-41773",
+      "note": "Affects 2.4.49 and 2.4.50. Distributions frequently back-port the fix without changing the announced version."
+    },
+    {
+      "product": "nginx",
+      "aliases": ["nginx"],
+      "cve": "CVE-2013-2028",
+      "introduced": "1.3.9",
+      "fixed": "1.4.1",
+      "severity": "high",
+      "title": "Stack buffer overflow in chunked transfer decoding",
+      "note": "Affects 1.3.9 through 1.4.0."
+    },
+    {
+      "product": "nginx",
+      "aliases": ["nginx"],
+      "cve": "CVE-2019-20372",
+      "introduced": "0.7.12",
+      "fixed": "1.17.7",
+      "severity": "medium",
+      "title": "Request smuggling through error_page handling",
+      "note": "Only exploitable where error_page is configured to redirect a 4xx response, which a version banner cannot show."
+    },
+    {
+      "product": "Apache Tomcat",
+      "aliases": ["tomcat", "apache tomcat", "apache coyote", "apache-coyote"],
+      "cve": "CVE-2020-1938",
+      "introduced": "9.0.0",
+      "fixed": "9.0.31",
+      "severity": "critical",
+      "title": "Ghostcat: file read and possible code execution through the AJP connector",
+      "note": "Requires the AJP connector to be reachable; a Tomcat serving only HTTP is not exposed by this."
+    },
+    {
+      "product": "Apache Tomcat",
+      "aliases": ["tomcat", "apache tomcat", "apache coyote", "apache-coyote"],
+      "cve": "CVE-2020-1938",
+      "introduced": "8.5.0",
+      "fixed": "8.5.51",
+      "severity": "critical",
+      "title": "Ghostcat: file read and possible code execution through the AJP connector",
+      "note": "Requires the AJP connector to be reachable; a Tomcat serving only HTTP is not exposed by this."
+    },
+    {
+      "product": "Apache Tomcat",
+      "aliases": ["tomcat", "apache tomcat", "apache coyote", "apache-coyote"],
+      "cve": "CVE-2020-1938",
+      "introduced": "7.0.0",
+      "fixed": "7.0.100",
+      "severity": "critical",
+      "title": "Ghostcat: file read and possible code execution through the AJP connector",
+      "note": "Requires the AJP connector to be reachable; a Tomcat serving only HTTP is not exposed by this."
+    },
+    {
+      "product": "Spring Framework",
+      "aliases": ["spring", "spring framework"],
+      "cve": "CVE-2022-22965",
+      "introduced": "5.3.0",
+      "fixed": "5.3.18",
+      "severity": "critical",
+      "title": "Spring4Shell: remote code execution through data binding",
+      "note": "Requires a JDK 9 or newer, a WAR deployment and a servlet container; the version alone does not establish those."
+    },
+    {
+      "product": "Spring Framework",
+      "aliases": ["spring", "spring framework"],
+      "cve": "CVE-2022-22965",
+      "introduced": "5.2.0",
+      "fixed": "5.2.20",
+      "severity": "critical",
+      "title": "Spring4Shell: remote code execution through data binding",
+      "note": "Requires a JDK 9 or newer, a WAR deployment and a servlet container; the version alone does not establish those."
+    },
+    {
+      "product": "Grafana",
+      "aliases": ["grafana"],
+      "cve": "CVE-2021-43798",
+      "introduced": "8.0.0",
+      "fixed": "8.3.1",
+      "severity": "high",
+      "title": "Path traversal through the plugin route, readable without authentication",
+      "note": "Affects 8.0.0 through 8.3.0."
+    },
+    {
+      "product": "Atlassian Confluence",
+      "aliases": ["confluence", "atlassian confluence"],
+      "cve": "CVE-2022-26134",
+      "fixed": "7.4.17",
+      "severity": "critical",
+      "title": "Unauthenticated remote code execution through OGNL injection",
+      "note": "Later branches have their own fixed releases (7.13.7, 7.14.3, 7.15.2, 7.16.4, 7.17.4, 7.18.1); this rule covers the 7.4 line and everything before it."
+    },
+    {
+      "product": "GitLab",
+      "aliases": ["gitlab", "gitlab ce", "gitlab ee"],
+      "cve": "CVE-2021-22205",
+      "fixed": "13.8.8",
+      "severity": "critical",
+      "title": "Unauthenticated remote code execution through image parsing",
+      "note": "13.10.3, 13.9.6 and 13.8.8 are the fixed releases on their branches; this rule covers the 13.8 line and everything before it."
+    }
+  ]
+}

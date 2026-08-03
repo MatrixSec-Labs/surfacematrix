@@ -157,7 +157,11 @@ func buildArgs(targetFilePath string, config Config) []string {
 		args = append(args, "-r", strings.Join(config.Resolvers, ","))
 	}
 	args = append(args, config.ExtraArgs...)
-	args = append(args, "-json", "-silent", "-l", targetFilePath)
+	// Technology detection runs on the response that was already fetched, so
+	// it costs no extra request and is what turns "something answered on 443"
+	// into "Solr 8.11.0 answered on 443" — the difference between a service
+	// and a version somebody has an advisory for.
+	args = append(args, "-json", "-silent", "-tech-detect", "-l", targetFilePath)
 
 	return args
 }

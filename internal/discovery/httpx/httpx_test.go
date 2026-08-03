@@ -77,7 +77,7 @@ func TestBuildArgs(t *testing.T) {
 	}{
 		{
 			name: "zero config adds only required options",
-			want: []string{"-json", "-silent", "-l", "/tmp/targets"},
+			want: []string{"-json", "-silent", "-tech-detect", "-l", "/tmp/targets"},
 		},
 		{
 			name: "timeout rounds up before extra and required options",
@@ -88,7 +88,7 @@ func TestBuildArgs(t *testing.T) {
 			want: []string{
 				"-timeout", "2",
 				"-follow-redirects", "-probe",
-				"-json", "-silent",
+				"-json", "-silent", "-tech-detect",
 				"-l", "/tmp/targets",
 			},
 		},
@@ -350,7 +350,8 @@ printf '%s\n' \
 				t.Fatalf("read fixture arguments: %v", err)
 			}
 			gotArgs := strings.Split(strings.TrimSpace(string(argsBytes)), "\n")
-			wantArgumentCount := len(test.wantArgsPrefix) + 2
+			// The prefix, then -tech-detect, then -l and the target file.
+			wantArgumentCount := len(test.wantArgsPrefix) + 3
 			if len(gotArgs) != wantArgumentCount {
 				t.Fatalf("httpx args = %#v, want %d arguments", gotArgs, wantArgumentCount)
 			}
