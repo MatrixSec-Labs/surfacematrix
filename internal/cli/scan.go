@@ -83,18 +83,21 @@ type scanRunner interface {
 }
 
 type scanOptions struct {
-	jsonOutput     bool
-	excludeFile    string
-	baselineFile   string
-	runtimeURL     string
-	drafts         int
-	minConfidence  float64
-	resolvers      []string
-	wordlist       string
-	passiveDNS     bool
-	cveRules       string
-	noVersionMatch bool
-	feeds          feedsOptions
+	jsonOutput       bool
+	excludeFile      string
+	baselineFile     string
+	runtimeURL       string
+	drafts           int
+	minConfidence    float64
+	resolvers        []string
+	wordlist         string
+	passiveDNS       bool
+	cveRules         string
+	noVersionMatch   bool
+	interactshServer string
+	interactshToken  string
+	noInteractsh     bool
+	feeds            feedsOptions
 }
 
 func newScanCommand(deps dependencies) *cobra.Command {
@@ -120,6 +123,10 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"is new, what came back after being fixed, and what is gone.\n\n" +
 			"Discovery uses the engines' own public resolvers unless --resolvers " +
 			"names yours, which is what an internal or split-horizon zone needs.\n\n" +
+			"Some checks are confirmed by the target calling back rather than by its " +
+			"answer. Point --oob-collaborator at your own interactsh server to keep " +
+			"those callbacks inside your network, or pass --no-oob to skip them: the " +
+			"default sends the target's name to a public collaborator.\n\n" +
 			"Subdomains are enumerated actively as well as passively: each requested " +
 			"zone is asked for a transfer, and names from a wordlist are tried against " +
 			"it. That is what finds the staging host nobody published. Use " +
@@ -180,6 +187,28 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		0,
 		"Move findings the model is at least this confident are false positives into a "+
 			"separate list (0 keeps every finding, which is the default)",
+	)
+	command.Flags().StringVar(
+		&options.interactshServer,
+		"oob-collaborator",
+		"",
+		"Self-hosted interactsh server for the checks a target confirms by calling back "+
+			"(Log4Shell and friends). Without one those checks use public collaborators, "+
+			"which sends your target's name to somebody else's server",
+	)
+	command.Flags().StringVar(
+		&options.interactshToken,
+		"oob-token",
+		"",
+		"Authentication token for the collaborator named by --oob-collaborator",
+	)
+	command.Flags().BoolVar(
+		&options.noInteractsh,
+		"no-oob",
+		false,
+		"Skip the checks that need an out-of-band callback rather than using a public "+
+			"collaborator. The right choice on an isolated network with no collaborator "+
+			"of its own: the scan says those checks did not run instead of reporting nothing",
 	)
 	command.Flags().StringVar(
 		&options.cveRules,
@@ -256,7 +285,14 @@ func versionMatcher(options scanOptions) (*cvematch.Matcher, error) {
 // Only the engines that actually query DNS get it. Handing it to the others
 // would be a lie about what the setting does.
 func engineConfigs(options scanOptions) map[string]discovery.EngineConfig {
+	nucleiConfig := nuclei.Config{
+		InteractshServer:  options.interactshServer,
+		InteractshToken:   options.interactshToken,
+		DisableInteractsh: options.noInteractsh,
+	}
+
 	configs := map[string]discovery.EngineConfig{
+		"nuclei": nucleiConfig,
 		"dnsenum": dnsenum.Config{
 			Resolvers:      options.resolvers,
 			Wordlist:       options.wordlist,
@@ -271,7 +307,8 @@ func engineConfigs(options scanOptions) map[string]discovery.EngineConfig {
 		configs["httpx"] = httpx.Config{Resolvers: options.resolvers}
 		// nuclei too: a detection template that cannot resolve its target
 		// reports nothing, and nothing is what a clean scan looks like.
-		configs["nuclei"] = nuclei.Config{Resolvers: options.resolvers}
+		nucleiConfig.Resolvers = options.resolvers
+		configs["nuclei"] = nucleiConfig
 	}
 
 	return configs

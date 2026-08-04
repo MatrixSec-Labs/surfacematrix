@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/cvematch"
@@ -457,8 +458,11 @@ func (pipeline *Pipeline) finishWithoutStore(
 	for _, accepted := range result.Targets.Accepted {
 		requested = append(requested, accepted.Value)
 	}
+	exposures, diagnostics := splitInformational(unified.FindingRecords())
+	result.Diagnostics = diagnostics
+
 	scored := pipeline.ranker.Rank(prioritize.Input{
-		Findings:        unified.FindingRecords(),
+		Findings:        exposures,
 		Services:        result.Services,
 		RequestedAssets: requested,
 		// Verification evidence comes from whoever did the verifying, read
@@ -663,6 +667,39 @@ func (pipeline *Pipeline) matchVersions(result *Result, unified *graph.Graph) {
 	}
 
 	result.Stages = append(result.Stages, report)
+}
+
+// splitInformational separates observations from exposures.
+//
+// An informational match reports what something is — a technology, a header
+// that is absent, a version past its support date. It is not a thing to fix,
+// and filing it as one is how a findings list becomes a pile nobody works
+// through. Findings are what an operator is asked to act on; everything else
+// is reported as a diagnostic and stops there: no rank, no store, no
+// lifecycle.
+func splitInformational(records []graph.FindingRecord) ([]graph.FindingRecord, []graph.FindingRecord) {
+	exposures := make([]graph.FindingRecord, 0, len(records))
+	diagnostics := make([]graph.FindingRecord, 0)
+
+	for _, record := range records {
+		if isInformational(record.Finding) {
+			diagnostics = append(diagnostics, record)
+
+			continue
+		}
+		exposures = append(exposures, record)
+	}
+
+	return exposures, diagnostics
+}
+
+// isInformational reports whether a match is an observation rather than an
+// exposure. Either the engine filed it as informational, or it rated it that
+// way; both mean the same thing to a reader.
+func isInformational(finding graph.Finding) bool {
+	return finding.Kind == graph.FindingKindInfo ||
+		strings.EqualFold(strings.TrimSpace(finding.Severity), "info") ||
+		strings.EqualFold(strings.TrimSpace(finding.Severity), "informational")
 }
 
 func mergeOutput(unified *graph.Graph, engine string, output discovery.Output) {

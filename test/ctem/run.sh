@@ -199,8 +199,14 @@ if [[ "$RANGE" == true ]]; then
         echo "==> feed refresh failed; using the cached copy"
     fi
 
-    echo "==> bringing $SCENARIO up"
-    RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh" >/dev/null
+    echo "==> bringing $SCENARIO up (with the in-range OOB collaborator)"
+    if grep -q -- "--with-oob" "$SCENARIO_DIR/up.sh" 2>/dev/null; then
+        RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh" --with-oob >/dev/null
+        RANGE_OOB_COLLABORATOR="${RANGE_OOB_COLLABORATOR:-oob.acme.range}"
+        export RANGE_OOB_COLLABORATOR
+    else
+        RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh" >/dev/null
+    fi
 
     # Wait for what the scan actually depends on, which is more than the web
     # tier: discovery starts at the zone, so the range's DNS has to be
@@ -271,6 +277,7 @@ CTEM_SCAN="$SCAN_MODE" \
 CTEM_NETWORK="$NETWORK" \
 CTEM_STACK_NETWORK="${STACK_NETWORK:-}" \
 CTEM_RANGE_CONTAINER="${CTEM_RANGE_CONTAINER:-acme-edge}" \
+RANGE_OOB_COLLABORATOR="${RANGE_OOB_COLLABORATOR:-}" \
 CTEM_RESOLVER="$RESOLVER" \
 CTEM_RUNTIME_URL_IN_NETWORK="${CTEM_RUNTIME_URL_IN_NETWORK:-http://matrixd:8080}" \
 CTEM_FEEDS_DIR="$FEEDS" \

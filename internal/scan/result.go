@@ -100,9 +100,13 @@ type TargetReport struct {
 
 // Summary is the aggregate view rendered at the top of both output formats.
 type Summary struct {
-	Assets               int
-	Services             int
-	Findings             int
+	Assets   int
+	Services int
+	Findings int
+	// Diagnostics counts informational matches, which are reported but never
+	// ranked. Kept separate from Findings so "nothing to fix" cannot be
+	// confused with "nothing observed".
+	Diagnostics          int
 	Relationships        int
 	DuplicatesCollapsed  int
 	DerivedRelationships int
@@ -143,6 +147,16 @@ type Result struct {
 	Fixed []lifecycle.Entry
 	// Changes counts what moved since the baseline.
 	Changes lifecycle.Summary
+	// Diagnostics are informational engine matches: a technology fingerprint,
+	// a missing header, an end-of-life banner. They are reported and never
+	// ranked, persisted or counted as findings.
+	//
+	// A findings list is meant to answer "what should be fixed". An engine
+	// that files every observation there makes that list a pile to be counted
+	// rather than a queue to be worked, which is the habit this product
+	// exists to break. They are kept visible rather than discarded: an
+	// operator may still want the inventory detail.
+	Diagnostics []graph.FindingRecord
 	// Suppressed holds findings the operator asked to hide because the model
 	// was confident they are false positives. They are moved, never deleted:
 	// a wrong verdict costs a reader one extra look rather than an exposure
@@ -165,6 +179,7 @@ func (result Result) Summary() Summary {
 		Assets:        len(result.Assets),
 		Services:      len(result.Services),
 		Findings:      len(result.Findings),
+		Diagnostics:   len(result.Diagnostics),
 		Relationships: len(result.Relationships),
 		DuplicatesCollapsed: result.Graph.DuplicateAssets +
 			result.Graph.DuplicateServices +
