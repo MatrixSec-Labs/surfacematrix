@@ -459,3 +459,60 @@ func ValidateEdge(edge EdgeUpsert) error {
 
 	return nil
 }
+
+// Scan job statuses, from data-model v0.2.
+const (
+	// ScanJobPending is a job nobody has taken yet.
+	ScanJobPending = "pending"
+	// ScanJobRunning is a job somebody is working on.
+	ScanJobRunning = "running"
+	// ScanJobCompleted is a job that finished.
+	ScanJobCompleted = "completed"
+	// ScanJobFailed is a job that did not.
+	ScanJobFailed = "failed"
+)
+
+// ScanJob is a scan somebody asked for, waiting to be run.
+type ScanJob struct {
+	ID         string
+	Target     string
+	Engines    []string
+	Status     string
+	Stats      map[string]any
+	StartedAt  *time.Time
+	FinishedAt *time.Time
+	CreatedAt  time.Time
+}
+
+// ScanJobFilter selects jobs to list.
+type ScanJobFilter struct {
+	Status string
+	Limit  int
+	Cursor string
+}
+
+// ScanJobPage is one page of jobs.
+type ScanJobPage struct {
+	Items      []ScanJob
+	NextCursor string
+}
+
+// JobQueue is the work a server-mode scanner takes from a runtime.
+//
+// Separate from Store because it is a different relationship: a store is
+// where a scan puts what it found, and a queue is where it learns what to
+// look at. A deployment can have the first without the second — the command
+// line is exactly that — and nothing about running standalone should require
+// implementing a queue.
+type JobQueue interface {
+	// ListScanJobs returns jobs matching a filter.
+	ListScanJobs(ctx context.Context, filter ScanJobFilter) (ScanJobPage, error)
+	// PatchScanJob advances a job's lifecycle.
+	//
+	// This is also how a job is claimed: the contract's transition table
+	// allows pending to running exactly once, so two workers racing for the
+	// same job produce one winner and one CodeConflict. That is a claim
+	// without a claim endpoint, and it is atomic where it matters because
+	// the runtime takes the row lock before checking the transition.
+	PatchScanJob(ctx context.Context, id, status string, stats map[string]any) (ScanJob, error)
+}
