@@ -99,3 +99,19 @@ ADR-0021 定的方向是用**授权的 SRC / 赏金项目**测真实效力。在
 被主动探测** —— 不是"通常不会",不是"除非它从奇怪的路径进来",是永远不会。其中一条断言
 不列举违禁值,而是反过来要求:主动阶段拿到的**每一个**输入都必须被 scope 覆盖;列举法
 只能抓住测试作者想得到的那些。
+
+## serve 模式下同样生效
+
+`surfacematrix serve` 从 runtime 领 scan-job 来扫,scope 强制**一字不改**:
+
+- 每个 job 的扫描跑在**由该 job 的 target 推导出的 scope** 之下 —— 和命令行不传 `--scope`
+  时是同一条规则;
+- serve 自己的 `--scope` 是**准入规则**而不是放宽:它声明这台服务器**允许被指向哪些目标**,
+  job 点了别的就直接判 failed(而且**不认领**——一个本来就不会跑的 job 不该被留成"某人
+  正在处理");
+- 范围外发现照旧记录、照旧不碰,数量写进 job 的 `stats.out_of_scope`,请求方能看见边界
+  确实生效过。
+
+对应断言:`internal/serve/serve_test.go` 的 `TestOutOfScopeAssetsAreNeverProbedInServeMode`
+用**真流水线**跑,断言主动阶段拿到的每一个输入都被 scope 覆盖 —— 和命令行那条同样的
+反向断言。

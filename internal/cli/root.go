@@ -89,7 +89,7 @@ func newRootCommand(stdout, stderr io.Writer, deps dependencies) *cobra.Command 
 	}
 	command.SetOut(stdout)
 	command.SetErr(stderr)
-	command.AddCommand(newScanCommand(deps), newFeedsCommand())
+	command.AddCommand(newScanCommand(deps), newServeCommand(deps), newFeedsCommand())
 
 	return command
 }
