@@ -103,17 +103,66 @@ FEEDS="${RANGE_FEEDS_DIR:-$PWD/bin/range-feeds}"
 mkdir -p "$FEEDS"
 echo "==> refreshing exploitability feeds into $FEEDS"
 go build -o bin/surfacematrix ./cmd/surfacematrix
-if ! ./bin/surfacematrix feeds update --dir "$FEEDS"; then
-    echo "error: could not refresh KEV/EPSS; a range run without them cannot grade ranking" >&2
-    exit 1
+if ! ./bin/surfacematrix feeds update --dir "$FEEDS" >/dev/null 2>&1; then
+    # Only fatal when there is nothing cached: ranking a KEV finding needs the
+    # catalogue, but yesterday's copy of it is fine, and losing a long run to a
+    # flaky download is not.
+    if ! ./bin/surfacematrix feeds status --dir "$FEEDS" 2>/dev/null | grep -q "available"; then
+        echo "error: no exploitability feed available; the run cannot grade ranking" >&2
+        exit 1
+    fi
+    echo "==> feed refresh failed; using the cached copy"
 fi
 
 trap teardown EXIT
 if [[ "$EXTERNAL" == true ]]; then
     echo "==> using the range that is already up"
 else
-    echo "==> bringing $SCENARIO up"
-    RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh"
+    # With the in-range collaborator: the checks a target confirms by calling
+    # back are the ones this range exists to plant, and the public
+    # collaborators nuclei defaults to are both unreachable from here and the
+    # wrong place to send a target's name. rangematrix serves it at
+    # oob.acme.range with zero egress of its own.
+    echo "==> bringing $SCENARIO up (with the in-range OOB collaborator)"
+    if grep -q -- "--with-oob" "$SCENARIO_DIR/up.sh" 2>/dev/null; then
+        RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh" --with-oob
+        RANGE_OOB_COLLABORATOR="${RANGE_OOB_COLLABORATOR:-oob.acme.range}"
+        RANGE_OOB_ADDRESS="${RANGE_OOB_ADDRESS:-10.10.0.60}"
+        export RANGE_OOB_COLLABORATOR RANGE_OOB_ADDRESS
+    else
+        echo "==> this scenario has no in-range collaborator; callback checks will be skipped"
+        RANGE_ISOLATION_ACK=1 "$SCENARIO_DIR/up.sh"
+    fi
+
+    # Wait for what the scan depends on: discovery starts at the zone, so the
+    # range's DNS has to be authoritative and its web tier has to answer
+    # before the first query. A scan that starts early grades the product on
+    # a range that was not up yet.
+    echo "==> waiting for $SCENARIO to answer DNS and HTTP"
+    ready=false
+    for attempt in $(seq 1 60); do
+        resolved=false
+        # Hosts go to dnsx on stdin: -d is its bruteforce entry point and
+        # refuses to run without a wordlist.
+        if printf '%s\n' "${RANGE_VHOST:-dev.acme.range}" | docker run --rm -i \
+            --network "${SCENARIO}_dmz" -e HOME=/home/surfacematrix \
+            --entrypoint dnsx "${RANGE_IMAGE:-surfacematrix-surfacematrix}" \
+            -silent -a -r "${RANGE_RESOLVER:-10.10.0.53}" 2>/dev/null | grep -q .; then
+            resolved=true
+        fi
+        if [[ "$resolved" == true ]] && docker run --rm --network "${SCENARIO}_dmz" \
+            alpine/curl:latest -sf -o /dev/null --max-time 5 \
+            -H "Host: ${RANGE_VHOST:-dev.acme.range}" \
+            "http://${RANGE_EDGE:-10.10.0.10}/" 2>/dev/null; then
+            ready=true
+            break
+        fi
+        sleep 5
+    done
+    if [[ "$ready" != true ]]; then
+        echo "error: $SCENARIO never became ready (DNS and HTTP)" >&2
+        exit 1
+    fi
 fi
 
 # The scenario's compose project name is the scenario id, so its DMZ network

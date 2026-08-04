@@ -31,6 +31,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeAssetSection,
 		writeServiceSection,
 		writeFindingSection,
+		writeDiagnosticSection,
 		writeChangeSection,
 		writeRationaleSection,
 		writeTriageSection,
@@ -223,6 +224,36 @@ func writeFindingSection(writer io.Writer, result Result, _ Summary) error {
 			"TIER", "SCORE", "LIFECYCLE", "SEVERITY", "KIND", "ASSET", "PORT",
 			"TITLE", "TEMPLATE", "CVE", "ENGINE", "MATCHED AT", "SOURCES", "AI",
 		},
+		rows,
+	)
+}
+
+// writeDiagnosticSection prints informational matches, below the findings and
+// without a tier.
+//
+// They are shown because an operator may want the inventory detail, and kept
+// out of the findings table because they are not things to fix. A reader who
+// sees "FINDINGS (2)" should be looking at two pieces of work, not at two
+// pieces of work buried in twenty observations.
+func writeDiagnosticSection(writer io.Writer, result Result, _ Summary) error {
+	rows := make([][]string, 0, len(result.Diagnostics))
+	for _, record := range result.Diagnostics {
+		rows = append(rows, []string{
+			text(record.Finding.Severity),
+			text(string(record.Finding.Kind)),
+			text(record.Finding.AssetValue),
+			formatPort(record.Finding.Port),
+			text(record.Finding.Title),
+			text(record.Finding.Template),
+			text(record.Finding.SourceEngine),
+			sourcesCell(record.Sources),
+		})
+	}
+
+	return writeRows(
+		writer,
+		fmt.Sprintf("DIAGNOSTICS (%d, not ranked)", len(result.Diagnostics)),
+		[]string{"SEVERITY", "KIND", "ASSET", "PORT", "TITLE", "TEMPLATE", "ENGINE", "SOURCES"},
 		rows,
 	)
 }

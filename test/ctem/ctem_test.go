@@ -448,6 +448,13 @@ func scan(t *testing.T) scanDocument {
 	if resolver != "" {
 		arguments = append(arguments, "--resolvers", resolver)
 	}
+	// See the range harness: a callback check needs a collaborator the
+	// scanned network can reach, or it should be skipped out loud.
+	if collaborator := os.Getenv("RANGE_OOB_COLLABORATOR"); collaborator != "" {
+		arguments = append(arguments, "--oob-collaborator", collaborator)
+	} else if network != "" {
+		arguments = append(arguments, "--no-oob")
+	}
 
 	var command *exec.Cmd
 	if scanMode == "container" {

@@ -98,6 +98,10 @@ func scan(t *testing.T) rangecheck.ScanDocument {
 	arguments := []string{
 		"run", "--rm",
 		"--network", network,
+		// --dns is set as well as --resolvers because the engines take the
+		// latter but Go's own resolver — which the out-of-band client uses —
+		// reads resolv.conf. Some container runtimes ignore --dns, so the
+		// collaborator is also pinned by address below.
 		"--dns", resolver,
 		"--cap-add", "NET_RAW", // naabu's SYN scan
 		"-v", feedsDir + ":/feeds:ro,z",
@@ -107,6 +111,27 @@ func scan(t *testing.T) rangecheck.ScanDocument {
 		// nothing else has heard of it: without --resolvers the engines ask
 		// their bundled public resolvers and discover nothing.
 		"scan", target, "--json", "--dir", "/feeds", "--resolvers", resolver,
+	}
+	// Checks that need a callback cannot work in a range with no egress. With
+	// a collaborator inside the range they can; without one they are skipped
+	// and reported as skipped, which beats a public collaborator learning the
+	// target's name and beats silence that reads like a clean result.
+	if collaborator := os.Getenv("RANGE_OOB_COLLABORATOR"); collaborator != "" {
+		// Pinned by address: the out-of-band client resolves the
+		// collaborator through Go's resolver rather than through the
+		// engines' --resolvers, and a runtime that ignores --dns would leave
+		// it looking the name up somewhere that has never heard of it.
+		if address := os.Getenv("RANGE_OOB_ADDRESS"); address != "" {
+			arguments = append(arguments[:2],
+				append([]string{"--add-host", collaborator + ":" + address},
+					arguments[2:]...)...)
+		}
+		arguments = append(arguments, "--oob-collaborator", collaborator)
+		if token := os.Getenv("RANGE_OOB_TOKEN"); token != "" {
+			arguments = append(arguments, "--oob-token", token)
+		}
+	} else {
+		arguments = append(arguments, "--no-oob")
 	}
 
 	command := exec.CommandContext(ctx, runtimeBinary(t), arguments...)

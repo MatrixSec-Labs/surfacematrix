@@ -43,23 +43,23 @@ RANGE_ISOLATION_ACK=1 test/range/run.sh --external   # 评一个已经起着的�
 feeds 必须提前抓:KEV 决定 P0,而靶场里没有 egress。没有 feeds 的一跑,是拿"没有
 依据做判断的扫描器"去评"排序对不对",评了也不算数。
 
-## 当前成绩(2026-07-26,acme-perimeter-01,契约 v0.1.1)
+## 当前成绩(2026-08-03,acme-perimeter-01,契约 v0.1.1)
 
 ```
-assets:   recall 80%(5 个应发现的找到 4 个)          ← M5 基线 20%
-findings: 1 / 3 检出(f3 .git 泄露)                   ← M5 基线 0/3
-decoys:   7 条 finding 打在良性诱饵 a9 上              ← M5 基线 0(那时根本没扫到它)
+assets:   recall 80%(5 个应发现的找到 4 个)
+findings: 1 / 3 检出(f3 .git 泄露)
+decoys:   0 条误报                                    ← 裁决"info 级不算 finding"之后,从 7 条降到 0
 ranking:  3 条要求仍 ungradable(f1/f2 未检出)
-stages:   六个阶段全部 ok
+stages:   七个阶段全部 ok
 ```
 
-通过:**不认领够不着的资产**(internal 段的 a3),以及 tier 与 ground truth 无冲突。
+通过:不认领够不着的资产、**不给诱饵扣帽子**、tier 与 ground truth 无冲突。
 
 ### 剩下的差距,各有归属
 
 | 缺口 | 归属 |
 | --- | --- |
-| **f1 Log4Shell 未检出** | nuclei 的 CVE-2021-44228 模板靠 **OOB 回连**(interactsh)判定,靶场零 egress ⇒ 在这个隔离环境里**原理上测不到**。属检测方法与隔离前提冲突,不是本库能单方面修的。 |
+| **f1 Log4Shell 未检出** | 靶场现已提供 in-range collaborator(`up.sh --with-oob`,`oob.acme.range`),本 harness 也已指过去(`--oob-collaborator`)。**仍未通**:nuclei v3.11 的 interactsh 客户端**只走 TLS 注册**,而该 collaborator 是明文 —— 实测报 `tls: first record does not look like a TLS handshake`。需要 collaborator 侧提供 TLS(自签即可)。另:podman 这里**忽略 `--dns`**,所以 harness 额外用 `--add-host` 把 collaborator 钉到地址上。 |
 | **f2 未检出** | #53 只补上了"版本 → CVE"这一半。另一半是**拿到版本**:postgres 是非 HTTP 服务,我们没有 banner 抓取。 |
 | **f1 也拿不到版本** | Solr 8.11.0 只在 `/solr/admin/info/system` 自报版本;httpx 探的是服务根 URL,那里只报出 `nginx/1.27.5`(当前版本,规则正确地不匹配)。**版本获取**需要按产品探已知端点,是独立能力。 |
 | **a4(10.10.0.9:5432)未发现** | 该主机**不在区里**(zone 里没有 db 记录),只有扫子网才够得到。手工 `scan 10.10.0.0/24` 能找到它——即操作员要把网段也纳入目标。 |

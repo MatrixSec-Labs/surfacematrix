@@ -577,3 +577,72 @@ done
 		}
 	}
 }
+
+// TestOutOfBandCollaboratorConfiguration covers the checks a target confirms
+// by calling back.
+//
+// The default collaborators are public: a callback carries the target's name
+// to somebody else's server, and needs egress the scanned network may not
+// have. Both alternatives — a self-hosted collaborator, or skipping those
+// templates and saying so — have to reach the engine.
+func TestOutOfBandCollaboratorConfiguration(t *testing.T) {
+	testCases := []struct {
+		name   string
+		config Config
+		want   []string
+		absent []string
+	}{
+		{
+			name:   "a self-hosted collaborator is used",
+			config: Config{InteractshServer: "https://oast.range:8443"},
+			want:   []string{"-iserver", "https://oast.range:8443"},
+			absent: []string{"-no-interactsh"},
+		},
+		{
+			name: "an authenticated collaborator carries its token",
+			config: Config{
+				InteractshServer: "https://oast.range:8443",
+				InteractshToken:  "s3cret",
+			},
+			want: []string{"-iserver", "https://oast.range:8443", "-itoken", "s3cret"},
+		},
+		{
+			name:   "out-of-band checks can be skipped instead",
+			config: Config{DisableInteractsh: true},
+			want:   []string{"-no-interactsh"},
+			absent: []string{"-iserver"},
+		},
+		{
+			// A collaborator and a skip together is a contradiction; the
+			// collaborator wins, because it is the one that keeps the check.
+			name: "a configured collaborator outranks the skip",
+			config: Config{
+				InteractshServer:  "https://oast.range:8443",
+				DisableInteractsh: true,
+			},
+			want:   []string{"-iserver"},
+			absent: []string{"-no-interactsh"},
+		},
+		{
+			name:   "nothing configured leaves nuclei's own default alone",
+			config: Config{},
+			absent: []string{"-iserver", "-itoken", "-no-interactsh"},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			joined := strings.Join(buildArgs("/tmp/targets", "", testCase.config), " ")
+			for _, want := range testCase.want {
+				if !strings.Contains(joined, want) {
+					t.Errorf("args = %q, want %q", joined, want)
+				}
+			}
+			for _, absent := range testCase.absent {
+				if strings.Contains(joined, absent) {
+					t.Errorf("args = %q, want no %q", joined, absent)
+				}
+			}
+		})
+	}
+}

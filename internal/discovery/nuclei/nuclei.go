@@ -42,6 +42,24 @@ type Config struct {
 	// aimed at a private zone resolves nothing and reports no findings, which
 	// is indistinguishable from a clean result.
 	Resolvers []string
+	// InteractshServer is a self-hosted out-of-band collaborator.
+	//
+	// Some of the most consequential checks — Log4Shell among them — are
+	// confirmed by the target calling back rather than by anything in the
+	// response. Nuclei's default collaborators are public, which is both an
+	// egress dependency and a disclosure: the callback carries the target's
+	// name to somebody else's server. Pointing this at a collaborator inside
+	// the scanned network keeps the check and drops both problems.
+	InteractshServer string
+	// InteractshToken authenticates against a self-hosted collaborator that
+	// requires it.
+	InteractshToken string
+	// DisableInteractsh drops every out-of-band template instead of running
+	// them against a public collaborator. This is the honest default for an
+	// isolated network with no collaborator of its own: those checks cannot
+	// work there, and a scan that says so beats one that quietly reports
+	// nothing.
+	DisableInteractsh bool
 	// ExtraArgs are appended after the required safety options and before the
 	// required output and target-file options.
 	ExtraArgs []string
@@ -209,6 +227,15 @@ func buildArgs(targetFilePath, resolverFilePath string, config Config) []string 
 	}
 	if resolverFilePath != "" {
 		args = append(args, "-r", resolverFilePath)
+	}
+	switch {
+	case config.InteractshServer != "":
+		args = append(args, "-iserver", config.InteractshServer)
+		if config.InteractshToken != "" {
+			args = append(args, "-itoken", config.InteractshToken)
+		}
+	case config.DisableInteractsh:
+		args = append(args, "-no-interactsh")
 	}
 
 	// These exclusions are structural safety controls, not optional config:

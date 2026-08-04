@@ -33,6 +33,7 @@ type jsonDocument struct {
 	Assets        []jsonAsset        `json:"assets"`
 	Services      []jsonService      `json:"services"`
 	Findings      []jsonFinding      `json:"findings"`
+	Diagnostics   []jsonDiagnostic   `json:"diagnostics"`
 	Suppressed    []jsonFinding      `json:"suppressed"`
 	Fixed         []jsonFixed        `json:"fixed"`
 	Relationships []jsonRelationship `json:"relationships"`
@@ -190,6 +191,23 @@ type jsonFinding struct {
 	Triage *jsonVerdict `json:"triage"`
 }
 
+// jsonDiagnostic is an informational engine match: reported, never ranked.
+//
+// It carries no risk block on purpose. A tier or a score here would invite a
+// reader to compare it with the findings, which is exactly the confusion that
+// keeping it out of that list avoids.
+type jsonDiagnostic struct {
+	AssetValue   string   `json:"asset_value"`
+	Kind         string   `json:"kind"`
+	Title        string   `json:"title"`
+	SeverityRaw  string   `json:"severity_raw"`
+	SourceEngine string   `json:"source_engine"`
+	Template     string   `json:"template"`
+	Port         uint16   `json:"port"`
+	MatchedAt    string   `json:"matched_at"`
+	Sources      []string `json:"sources"`
+}
+
 // jsonRisk is the explainable ranking of one finding. Factors keep their raw
 // inputs so a consumer can recompute or audit the score.
 type jsonRisk struct {
@@ -268,9 +286,12 @@ type jsonStage struct {
 }
 
 type jsonSummary struct {
-	Assets               int            `json:"assets"`
-	Services             int            `json:"services"`
-	Findings             int            `json:"findings"`
+	Assets   int `json:"assets"`
+	Services int `json:"services"`
+	Findings int `json:"findings"`
+	// Diagnostics are reported separately from findings on purpose: an
+	// informational match is not a thing to fix.
+	Diagnostics          int            `json:"diagnostics"`
 	Relationships        int            `json:"relationships"`
 	DuplicatesCollapsed  int            `json:"duplicates_collapsed"`
 	DerivedRelationships int            `json:"derived_relationships"`
@@ -310,6 +331,7 @@ func newJSONDocument(result Result) jsonDocument {
 		Assets:        newJSONAssets(result.Assets),
 		Services:      newJSONServices(result.Services),
 		Findings:      newJSONFindings(result.Findings),
+		Diagnostics:   newJSONDiagnostics(result.Diagnostics),
 		Suppressed:    newJSONFindings(result.Suppressed),
 		Fixed:         newJSONFixed(result.Fixed),
 		Relationships: newJSONRelationships(result.Relationships),
@@ -464,6 +486,25 @@ func newJSONFindings(findings []ScannedFinding) []jsonFinding {
 	}
 
 	return converted
+}
+
+func newJSONDiagnostics(records []graph.FindingRecord) []jsonDiagnostic {
+	diagnostics := make([]jsonDiagnostic, 0, len(records))
+	for _, record := range records {
+		diagnostics = append(diagnostics, jsonDiagnostic{
+			AssetValue:   record.Finding.AssetValue,
+			Kind:         string(record.Finding.Kind),
+			Title:        record.Finding.Title,
+			SeverityRaw:  record.Finding.Severity,
+			SourceEngine: record.Finding.SourceEngine,
+			Template:     record.Finding.Template,
+			Port:         record.Finding.Port,
+			MatchedAt:    record.Finding.MatchedAt,
+			Sources:      record.Sources,
+		})
+	}
+
+	return diagnostics
 }
 
 func newJSONRisk(risk prioritize.RiskScore, explanation prioritize.Explanation) jsonRisk {

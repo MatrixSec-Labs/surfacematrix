@@ -60,9 +60,12 @@ func triagedRunner(t *testing.T) *fixtureRunner {
 				Severity: "high", SourceEngine: "nuclei",
 			},
 			{
-				AssetValue: "api.example.com", Kind: graph.FindingKindInfo,
-				Template: "tech-detect", Port: 443, Title: "Technology detected",
-				Severity: "info", SourceEngine: "nuclei",
+				// Deliberately not informational: those are diagnostics now
+				// and never reach the ranking, so a triage test built on one
+				// would be testing the wrong thing.
+				AssetValue: "api.example.com", Kind: graph.FindingKindMisconfig,
+				Template: "directory-listing", Port: 443, Title: "Directory listing enabled",
+				Severity: "medium", SourceEngine: "nuclei",
 			},
 		},
 	})
