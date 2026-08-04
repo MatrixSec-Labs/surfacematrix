@@ -263,9 +263,9 @@ func (pipeline *Pipeline) persistFixed(
 // file this process happens to have.
 //
 // The contract carries state, first_seen and last_seen per finding, so the
-// four-state diff is exact. It has no field for how many times an exposure
-// has been seen or has returned, so those counters restart; they are
-// reporting detail, not part of the state machine.
+// four-state diff is exact, and since data-model v0.2.2 it carries the
+// counters too. Those are the server's to keep: two scanners writing the same
+// exposure would each count their own view of it, and both would be wrong.
 func (pipeline *Pipeline) historyFromStore(ctx context.Context) (history, error) {
 	assets := make(map[string]store.Asset)
 	cursor := ""
@@ -315,10 +315,11 @@ func (pipeline *Pipeline) historyFromStore(ctx context.Context) (history, error)
 					Tier:  tierFromFactors(finding.Factors),
 					Score: scoreOf(finding),
 				},
-				State:     stateFor(finding.Status),
-				FirstSeen: finding.FirstSeen,
-				LastSeen:  finding.LastSeen,
-				TimesSeen: 1,
+				State:       stateFor(finding.Status),
+				FirstSeen:   finding.FirstSeen,
+				LastSeen:    finding.LastSeen,
+				TimesSeen:   counterOf(finding.TimesSeen, 1),
+				Regressions: counterOf(finding.Regressions, 0),
 			}
 			if finding.CVEID != nil {
 				entry.Record.CVE = *finding.CVEID
@@ -349,6 +350,20 @@ func (pipeline *Pipeline) historyFromStore(ctx context.Context) (history, error)
 	}
 
 	return history{baseline: baseline, verifications: verifications}, nil
+}
+
+// counterOf reads a server-kept counter, falling back for a backend that
+// predates data-model v0.2.2.
+//
+// The fallback for times_seen is 1 rather than 0: this exposure is in the
+// store because a scan saw it, so "never seen" would be the one answer that
+// is certainly wrong.
+func counterOf(value *int, fallback int) int {
+	if value == nil {
+		return fallback
+	}
+
+	return *value
 }
 
 // verificationFrom converts a stored verdict for the ranking engine, dropping

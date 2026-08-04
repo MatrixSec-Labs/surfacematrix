@@ -2,6 +2,8 @@ github.com/MatrixSec-Labs/matrix-sdk/go v0.1.0 h1:Wh7GHti4/lgROdvIuCnMPY0iLmQGz7
 github.com/MatrixSec-Labs/matrix-sdk/go v0.1.0/go.mod h1:0rxPvS/IFIQsx3ru0AN6CsAuZkKAvzhxSLkt8tLAXEA=
 github.com/MatrixSec-Labs/matrix-sdk/go v0.1.2 h1:jpDNUFzB8oxemK70BmLlooRgbYNLpkA7gyxQVcanIIw=
 github.com/MatrixSec-Labs/matrix-sdk/go v0.1.2/go.mod h1:0rxPvS/IFIQsx3ru0AN6CsAuZkKAvzhxSLkt8tLAXEA=
+github.com/MatrixSec-Labs/matrix-sdk/go v0.1.3 h1:h5EaCVCuv/8AzD5zTiJX2arnhq6XOgjdyGzBgY7qwBo=
+github.com/MatrixSec-Labs/matrix-sdk/go v0.1.3/go.mod h1:0rxPvS/IFIQsx3ru0AN6CsAuZkKAvzhxSLkt8tLAXEA=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
