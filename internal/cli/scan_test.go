@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/httpx"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/naabu"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/nuclei"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
@@ -632,5 +635,105 @@ func TestScanDraftsOffTranslatesToDisabled(t *testing.T) {
 	// so the flag must not silently turn drafting on.
 	if pipeline.triageConfig.DraftCount >= 0 {
 		t.Errorf("draft count = %d, want drafting disabled", pipeline.triageConfig.DraftCount)
+	}
+}
+
+// TestScanFlagsBuildTheScope covers the wiring an operator's authorisation
+// travels through: a mistake here means the boundary the pipeline enforces is
+// not the one that was written down.
+func TestScanFlagsBuildTheScope(t *testing.T) {
+	scopeFile := filepath.Join(t.TempDir(), "scope.txt")
+	if err := os.WriteFile(scopeFile, []byte("# programme scope\n*.acme.test\n!partner.acme.test\n"), 0o600); err != nil {
+		t.Fatalf("write scope file: %v", err)
+	}
+
+	pipeline := &fakePipeline{result: completedResult()}
+	if _, _, err := executeScan(t, pipeline,
+		"acme.test", "--scope", "198.51.100.0/24", "--scope-file", scopeFile,
+	); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	authorised := pipeline.options.Scope
+	if authorised == nil {
+		t.Fatal("no scope reached the pipeline")
+	}
+	for candidate, want := range map[string]bool{
+		"api.acme.test":     true,
+		"198.51.100.7":      true,
+		"partner.acme.test": false,
+		"elsewhere.test":    false,
+	} {
+		if got := authorised.Allows(candidate).InScope; got != want {
+			t.Errorf("Allows(%q) = %v, want %v (flag and file merged?)", candidate, got, want)
+		}
+	}
+}
+
+// TestScanWithoutScopeFlagsLeavesItToThePipeline: no scope on the command
+// line means "derive it from the targets", which the pipeline does. The CLI
+// must not invent an empty one, which would authorise nothing.
+func TestScanWithoutScopeFlagsLeavesItToThePipeline(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+	if _, _, err := executeScan(t, pipeline, "acme.test"); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+	if pipeline.options.Scope != nil {
+		t.Error("the CLI supplied a scope nobody asked for")
+	}
+}
+
+// TestScopeThatAuthorisesNothingIsRefused: a file of nothing but exclusions
+// would scan nothing at all, which is never what somebody meant by writing
+// one.
+func TestScopeThatAuthorisesNothingIsRefused(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+	_, _, err := executeScan(t, pipeline, "acme.test", "--scope", "!acme.test")
+	if err == nil {
+		t.Fatal("the scan ran, want it refused")
+	}
+	if ExitCode(err) != ExitUsage {
+		t.Errorf("exit code = %d, want %d", ExitCode(err), ExitUsage)
+	}
+	if pipeline.calls != 0 {
+		t.Error("the pipeline ran despite an unusable scope")
+	}
+}
+
+// TestRateLimitsReachTheEngines: the per-host limit is the one that matters
+// to whoever is being scanned, and only nuclei can enforce it natively. The
+// others get it as a global bound, which is conservative rather than
+// approximate.
+func TestRateLimitsReachTheEngines(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+	if _, _, err := executeScan(t, pipeline,
+		"acme.test", "--rate", "80", "--rate-per-host", "20",
+	); err != nil {
+		t.Fatalf("execute scan: %v", err)
+	}
+
+	configs := pipeline.options.Configs
+	nucleiConfig, ok := configs["nuclei"].(nuclei.Config)
+	if !ok {
+		t.Fatalf("nuclei config = %#v, want a nuclei.Config", configs["nuclei"])
+	}
+	if nucleiConfig.RateLimit != 20 || !nucleiConfig.PerHostRateLimit {
+		t.Errorf("nuclei config = %+v, want the per-host limit", nucleiConfig)
+	}
+
+	httpxConfig, ok := configs["httpx"].(httpx.Config)
+	if !ok {
+		t.Fatalf("httpx config = %#v, want an httpx.Config", configs["httpx"])
+	}
+	if httpxConfig.RateLimit != 20 {
+		t.Errorf("httpx rate = %d, want the lower of the two limits", httpxConfig.RateLimit)
+	}
+
+	naabuConfig, ok := configs["naabu"].(naabu.Config)
+	if !ok {
+		t.Fatalf("naabu config = %#v, want a naabu.Config", configs["naabu"])
+	}
+	if naabuConfig.Rate != 20 {
+		t.Errorf("naabu rate = %d, want the lower of the two limits", naabuConfig.Rate)
 	}
 }

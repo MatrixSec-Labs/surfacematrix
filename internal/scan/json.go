@@ -34,6 +34,8 @@ type jsonDocument struct {
 	Services      []jsonService      `json:"services"`
 	Findings      []jsonFinding      `json:"findings"`
 	Diagnostics   []jsonDiagnostic   `json:"diagnostics"`
+	OutOfScope    []jsonOutOfScope   `json:"out_of_scope"`
+	Scope         jsonScope          `json:"scope"`
 	Suppressed    []jsonFinding      `json:"suppressed"`
 	Fixed         []jsonFixed        `json:"fixed"`
 	Relationships []jsonRelationship `json:"relationships"`
@@ -191,6 +193,21 @@ type jsonFinding struct {
 	Triage *jsonVerdict `json:"triage"`
 }
 
+// jsonOutOfScope is an asset discovery found and probing never touched.
+type jsonOutOfScope struct {
+	Value        string `json:"value"`
+	Reason       string `json:"reason"`
+	WithheldFrom string `json:"withheld_from"`
+}
+
+// jsonScope is what the scan was authorised to touch, and where that
+// authorisation came from. A reader has to be able to tell an operator's
+// scope from one this scan inferred.
+type jsonScope struct {
+	Entries []string `json:"entries"`
+	Derived bool     `json:"derived_from_targets"`
+}
+
 // jsonDiagnostic is an informational engine match: reported, never ranked.
 //
 // It carries no risk block on purpose. A tier or a score here would invite a
@@ -291,7 +308,10 @@ type jsonSummary struct {
 	Findings int `json:"findings"`
 	// Diagnostics are reported separately from findings on purpose: an
 	// informational match is not a thing to fix.
-	Diagnostics          int            `json:"diagnostics"`
+	Diagnostics int `json:"diagnostics"`
+	// OutOfScope counts what was found outside the authorisation boundary and
+	// therefore never probed.
+	OutOfScope           int            `json:"out_of_scope"`
 	Relationships        int            `json:"relationships"`
 	DuplicatesCollapsed  int            `json:"duplicates_collapsed"`
 	DerivedRelationships int            `json:"derived_relationships"`
@@ -327,11 +347,16 @@ func newJSONDocument(result Result) jsonDocument {
 			FinishedAt: formatTime(result.FinishedAt),
 			DurationMS: result.Duration.Milliseconds(),
 		},
-		Targets:       newJSONTargets(result.Targets),
-		Assets:        newJSONAssets(result.Assets),
-		Services:      newJSONServices(result.Services),
-		Findings:      newJSONFindings(result.Findings),
-		Diagnostics:   newJSONDiagnostics(result.Diagnostics),
+		Targets:     newJSONTargets(result.Targets),
+		Assets:      newJSONAssets(result.Assets),
+		Services:    newJSONServices(result.Services),
+		Findings:    newJSONFindings(result.Findings),
+		Diagnostics: newJSONDiagnostics(result.Diagnostics),
+		OutOfScope:  newJSONOutOfScope(result.OutOfScope),
+		Scope: jsonScope{
+			Entries: nonNilStrings(result.Scope),
+			Derived: result.ScopeDerived,
+		},
 		Suppressed:    newJSONFindings(result.Suppressed),
 		Fixed:         newJSONFixed(result.Fixed),
 		Relationships: newJSONRelationships(result.Relationships),
@@ -483,6 +508,15 @@ func newJSONFindings(findings []ScannedFinding) []jsonFinding {
 			Lifecycle:    newJSONLifecycle(scored.Lifecycle),
 			Triage:       newJSONVerdict(scored.Triage),
 		})
+	}
+
+	return converted
+}
+
+func newJSONOutOfScope(assets []OutOfScopeAsset) []jsonOutOfScope {
+	converted := make([]jsonOutOfScope, 0, len(assets))
+	for _, asset := range assets {
+		converted = append(converted, jsonOutOfScope(asset))
 	}
 
 	return converted

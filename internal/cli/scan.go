@@ -23,6 +23,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/scope"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
 
@@ -92,6 +93,10 @@ type scanOptions struct {
 	resolvers        []string
 	wordlist         string
 	passiveDNS       bool
+	scopeEntries     []string
+	scopeFile        string
+	rate             int
+	ratePerHost      int
 	cveRules         string
 	noVersionMatch   bool
 	interactshServer string
@@ -116,6 +121,11 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"feeds`). Without it the scan still ranks on severity and observed " +
 			"exposure, and says so. A missing engine binary degrades the scan " +
 			"instead of failing it; every skipped stage is reported.\n\n" +
+			"Scope is the authorisation boundary and it is enforced, not advised: " +
+			"discovery may report anything it finds, and nothing outside --scope is " +
+			"ever probed. What was found outside it is listed as discovered and not " +
+			"scanned. Without --scope the boundary is derived from the targets you " +
+			"named, which authorises no more than you asked for.\n\n" +
 			"Only scan assets you own or are explicitly authorized to test. " +
 			"Targets in the --exclude file are never handed to an engine, " +
 			"including targets discovered mid-scan.\n\n" +
@@ -188,6 +198,35 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"Move findings the model is at least this confident are false positives into a "+
 			"separate list (0 keeps every finding, which is the default)",
 	)
+	command.Flags().StringSliceVar(
+		&options.scopeEntries,
+		"scope",
+		nil,
+		"What this scan is authorised to probe: domains, *.wildcards, addresses or "+
+			"CIDRs, comma separated. Prefix an entry with ! to put it out of scope. "+
+			"Without this the scope is derived from the targets you named",
+	)
+	command.Flags().StringVar(
+		&options.scopeFile,
+		"scope-file",
+		"",
+		"Path to a scope file, one entry per line (# comments, ! for out of scope). "+
+			"Merged with --scope",
+	)
+	command.Flags().IntVar(
+		&options.rate,
+		"rate",
+		defaultRate,
+		"Requests (and port-scan packets) per second across the whole scan. 0 leaves "+
+			"each engine on its own default, which is faster and less polite",
+	)
+	command.Flags().IntVar(
+		&options.ratePerHost,
+		"rate-per-host",
+		defaultRatePerHost,
+		"Requests per second against any single host. What matters to whoever is "+
+			"being scanned is their own traffic, not the total",
+	)
 	command.Flags().StringVar(
 		&options.interactshServer,
 		"oob-collaborator",
@@ -251,6 +290,55 @@ func newScanCommand(deps dependencies) *cobra.Command {
 	return command
 }
 
+// Politeness defaults. They are deliberately below every engine's own
+// default, because the engines are tuned for scanning your own estate and
+// this tool is now pointed at other people's, with their permission and their
+// abuse detection.
+const (
+	defaultRate        = 150
+	defaultRatePerHost = 50
+)
+
+// scanScope builds the authorisation boundary for a scan.
+//
+// Nil means "derive it from the targets", which the pipeline does. An empty
+// but explicit scope is an error rather than a silent no-op: somebody who
+// passed --scope-file meant to constrain the scan, and a file that authorises
+// nothing would silently scan nothing at all.
+func scanScope(options scanOptions) (*scope.Scope, error) {
+	entries := append([]string(nil), options.scopeEntries...)
+
+	if path := strings.TrimSpace(options.scopeFile); path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("open scope file: %w", err)
+		}
+		defer func() { _ = file.Close() }()
+
+		loaded, err := scope.Load(file)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, loaded.Entries()...)
+	}
+
+	if len(entries) == 0 {
+		return nil, nil
+	}
+
+	parsed, err := scope.Parse(entries)
+	if err != nil {
+		return nil, err
+	}
+	if parsed.IsEmpty() {
+		return nil, errors.New(
+			"the scope authorises nothing: every entry is an exclusion, so no target could be scanned",
+		)
+	}
+
+	return parsed, nil
+}
+
 // versionMatcher builds the service-version matcher for a scan.
 //
 // The rules ship with the binary and an operator's own file replaces them.
@@ -290,9 +378,28 @@ func engineConfigs(options scanOptions) map[string]discovery.EngineConfig {
 		InteractshToken:   options.interactshToken,
 		DisableInteractsh: options.noInteractsh,
 	}
+	// nuclei can pace each host separately, so it is given the per-host limit
+	// directly. The others have only a global limit, and a global limit is
+	// also a per-host bound — no single host can receive more than the whole
+	// scan sends — so they get the lower of the two. That is conservative:
+	// the cost is a slower scan, and the alternative is exceeding a limit an
+	// operator asked for.
+	if options.ratePerHost > 0 {
+		nucleiConfig.RateLimit = options.ratePerHost
+		nucleiConfig.PerHostRateLimit = true
+	} else if options.rate > 0 {
+		nucleiConfig.RateLimit = options.rate
+	}
+
+	globalRate := options.rate
+	if options.ratePerHost > 0 && (globalRate == 0 || options.ratePerHost < globalRate) {
+		globalRate = options.ratePerHost
+	}
 
 	configs := map[string]discovery.EngineConfig{
 		"nuclei": nucleiConfig,
+		"naabu":  naabu.Config{Rate: globalRate},
+		"httpx":  httpx.Config{RateLimit: globalRate},
 		"dnsenum": dnsenum.Config{
 			Resolvers:      options.resolvers,
 			Wordlist:       options.wordlist,
@@ -303,8 +410,8 @@ func engineConfigs(options scanOptions) map[string]discovery.EngineConfig {
 
 	if len(options.resolvers) > 0 {
 		configs["dnsx"] = dnsx.Config{Resolvers: options.resolvers}
-		configs["naabu"] = naabu.Config{Resolvers: options.resolvers}
-		configs["httpx"] = httpx.Config{Resolvers: options.resolvers}
+		configs["naabu"] = naabu.Config{Resolvers: options.resolvers, Rate: globalRate}
+		configs["httpx"] = httpx.Config{Resolvers: options.resolvers, RateLimit: globalRate}
 		// nuclei too: a detection template that cannot resolve its target
 		// reports nothing, and nothing is what a clean scan looks like.
 		nucleiConfig.Resolvers = options.resolvers
@@ -375,7 +482,13 @@ func runScan(
 		return &ExitError{Code: ExitUsage, Err: err}
 	}
 
+	authorised, err := scanScope(options)
+	if err != nil {
+		return &ExitError{Code: ExitUsage, Err: err}
+	}
+
 	pipeline := deps.newPipeline(scan.Options{
+		Scope:         authorised,
 		Matcher:       matcher,
 		Configs:       engineConfigs(options),
 		Exclusions:    exclusions,

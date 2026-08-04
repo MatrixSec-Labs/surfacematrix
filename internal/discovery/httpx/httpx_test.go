@@ -460,3 +460,19 @@ func TestBuildArgsCarriesResolvers(t *testing.T) {
 		t.Errorf("httpx args = %q, want the configured resolver", joined)
 	}
 }
+
+// TestBuildArgsCarriesRateLimit: politeness is enforced by the engine, so the
+// limit has to actually reach it. A scan that trips somebody's abuse
+// detection ends the engagement more surely than a missed finding would.
+func TestBuildArgsCarriesRateLimit(t *testing.T) {
+	joined := strings.Join(buildArgs("/tmp/targets", Config{RateLimit: 25}), " ")
+	if !strings.Contains(joined, "-rl 25") {
+		t.Errorf("httpx args = %q, want the rate limit", joined)
+	}
+
+	// Zero means "leave the engine on its own default" rather than "no
+	// requests at all".
+	if strings.Contains(strings.Join(buildArgs("/tmp/targets", Config{}), " "), "-rl") {
+		t.Error("an unset rate limit still passed -rl")
+	}
+}

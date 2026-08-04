@@ -106,7 +106,10 @@ type Summary struct {
 	// Diagnostics counts informational matches, which are reported but never
 	// ranked. Kept separate from Findings so "nothing to fix" cannot be
 	// confused with "nothing observed".
-	Diagnostics          int
+	Diagnostics int
+	// OutOfScope counts assets found outside the authorisation boundary and
+	// therefore never probed.
+	OutOfScope           int
 	Relationships        int
 	DuplicatesCollapsed  int
 	DerivedRelationships int
@@ -116,6 +119,16 @@ type Summary struct {
 	StagesFailed         int
 	Degraded             bool
 	Notes                []string
+}
+
+// OutOfScopeAsset is something discovery found outside the authorisation
+// boundary.
+type OutOfScopeAsset struct {
+	Value string
+	// Reason names the scope entry that decided, or says none covered it.
+	Reason string
+	// WithheldFrom is the stage that would have touched it next.
+	WithheldFrom string
 }
 
 // ScannedFinding is one exposure as this scan sees it: the merged graph
@@ -147,6 +160,17 @@ type Result struct {
 	Fixed []lifecycle.Entry
 	// Changes counts what moved since the baseline.
 	Changes lifecycle.Summary
+	// OutOfScope are assets this scan found and did not touch, because the
+	// operator's authorisation does not cover them.
+	//
+	// They are reported rather than hidden: knowing that a name exists next
+	// to yours is inventory an operator needs, and it is also the record that
+	// the boundary held.
+	OutOfScope []OutOfScopeAsset
+	// Scope records the authorisation this scan ran under, and whether it was
+	// supplied or inferred.
+	Scope        []string
+	ScopeDerived bool
 	// Diagnostics are informational engine matches: a technology fingerprint,
 	// a missing header, an end-of-life banner. They are reported and never
 	// ranked, persisted or counted as findings.
@@ -180,6 +204,7 @@ func (result Result) Summary() Summary {
 		Services:      len(result.Services),
 		Findings:      len(result.Findings),
 		Diagnostics:   len(result.Diagnostics),
+		OutOfScope:    len(result.OutOfScope),
 		Relationships: len(result.Relationships),
 		DuplicatesCollapsed: result.Graph.DuplicateAssets +
 			result.Graph.DuplicateServices +

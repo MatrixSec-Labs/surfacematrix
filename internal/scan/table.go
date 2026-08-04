@@ -32,6 +32,7 @@ func WriteTable(writer io.Writer, result Result) error {
 		writeServiceSection,
 		writeFindingSection,
 		writeDiagnosticSection,
+		writeOutOfScopeSection,
 		writeChangeSection,
 		writeRationaleSection,
 		writeTriageSection,
@@ -59,8 +60,14 @@ func writeHeader(writer io.Writer, result Result, summary Summary) error {
 		)
 	}
 
+	authorised := strings.Join(result.Scope, ", ")
+	if result.ScopeDerived {
+		authorised += "  (derived from the targets; no scope was supplied)"
+	}
+
 	return writeRows(writer, "SCAN", nil, [][]string{
 		{"requested", strings.Join(result.Targets.Requested, ", ")},
+		{"authorised", authorised},
 		{"started", formatTime(result.StartedAt)},
 		{"duration", result.Duration.Round(time.Millisecond).String()},
 		{"status", status},
@@ -254,6 +261,30 @@ func writeDiagnosticSection(writer io.Writer, result Result, _ Summary) error {
 		writer,
 		fmt.Sprintf("DIAGNOSTICS (%d, not ranked)", len(result.Diagnostics)),
 		[]string{"SEVERITY", "KIND", "ASSET", "PORT", "TITLE", "TEMPLATE", "ENGINE", "SOURCES"},
+		rows,
+	)
+}
+
+// writeOutOfScopeSection prints what discovery found and probing never
+// touched.
+//
+// It is the record that the boundary held, and it is inventory in its own
+// right: a name next to yours that you have no authorisation for is still
+// something an operator wants to know exists.
+func writeOutOfScopeSection(writer io.Writer, result Result, _ Summary) error {
+	rows := make([][]string, 0, len(result.OutOfScope))
+	for _, asset := range result.OutOfScope {
+		rows = append(rows, []string{
+			text(asset.Value),
+			text(asset.WithheldFrom),
+			text(asset.Reason),
+		})
+	}
+
+	return writeRows(
+		writer,
+		fmt.Sprintf("OUT OF SCOPE (%d, discovered and not scanned)", len(result.OutOfScope)),
+		[]string{"ASSET", "WITHHELD FROM", "WHY"},
 		rows,
 	)
 }

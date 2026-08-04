@@ -32,6 +32,11 @@ type Config struct {
 	// Resolvers are passed to httpx's -r option. Empty leaves it on its own
 	// defaults, which cannot see a private zone.
 	Resolvers []string
+	// RateLimit caps requests per second across the whole run. Politeness is
+	// not decoration here: a scan that trips somebody's abuse detection gets
+	// the operator blocked, which ends the engagement more surely than
+	// missing a finding would.
+	RateLimit int
 	// ExtraArgs are appended before the required output and target-file
 	// options.
 	ExtraArgs []string
@@ -155,6 +160,9 @@ func buildArgs(targetFilePath string, config Config) []string {
 	}
 	if len(config.Resolvers) > 0 {
 		args = append(args, "-r", strings.Join(config.Resolvers, ","))
+	}
+	if config.RateLimit > 0 {
+		args = append(args, "-rl", strconv.Itoa(config.RateLimit))
 	}
 	args = append(args, config.ExtraArgs...)
 	// Technology detection runs on the response that was already fetched, so
