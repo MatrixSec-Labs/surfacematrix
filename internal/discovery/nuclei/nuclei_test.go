@@ -646,3 +646,23 @@ func TestOutOfBandCollaboratorConfiguration(t *testing.T) {
 		})
 	}
 }
+
+// TestRateLimitIsPerHostWhenAsked: what matters to whoever is being scanned
+// is the traffic they receive, not the total the scan sends. nuclei can pace
+// each host separately, so it is asked to.
+func TestRateLimitIsPerHostWhenAsked(t *testing.T) {
+	perHost := strings.Join(
+		buildArgs("/tmp/targets", "", Config{RateLimit: 10, PerHostRateLimit: true}), " ")
+	if !strings.Contains(perHost, "-rl 10") || !strings.Contains(perHost, "-per-host-rate-limit") {
+		t.Errorf("args = %q, want a per-host rate limit", perHost)
+	}
+
+	global := strings.Join(buildArgs("/tmp/targets", "", Config{RateLimit: 10}), " ")
+	if !strings.Contains(global, "-rl 10") || strings.Contains(global, "-per-host-rate-limit") {
+		t.Errorf("args = %q, want a global rate limit", global)
+	}
+
+	if strings.Contains(strings.Join(buildArgs("/tmp/targets", "", Config{}), " "), "-rl") {
+		t.Error("an unset rate limit still passed -rl")
+	}
+}

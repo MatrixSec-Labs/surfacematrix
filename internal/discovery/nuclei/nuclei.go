@@ -42,6 +42,14 @@ type Config struct {
 	// aimed at a private zone resolves nothing and reports no findings, which
 	// is indistinguishable from a clean result.
 	Resolvers []string
+	// RateLimit caps requests per second. PerHostRateLimit turns it into a
+	// per-host cap instead, which is what nuclei's own flag does: the global
+	// limit becomes unlimited and every host is paced separately.
+	RateLimit int
+	// PerHostRateLimit paces each host separately rather than the run as a
+	// whole. It is the limit that matters to whoever is being scanned: they
+	// experience their own traffic, not the total.
+	PerHostRateLimit bool
 	// InteractshServer is a self-hosted out-of-band collaborator.
 	//
 	// Some of the most consequential checks — Log4Shell among them — are
@@ -227,6 +235,12 @@ func buildArgs(targetFilePath, resolverFilePath string, config Config) []string 
 	}
 	if resolverFilePath != "" {
 		args = append(args, "-r", resolverFilePath)
+	}
+	if config.RateLimit > 0 {
+		args = append(args, "-rl", strconv.Itoa(config.RateLimit))
+		if config.PerHostRateLimit {
+			args = append(args, "-per-host-rate-limit")
+		}
 	}
 	switch {
 	case config.InteractshServer != "":

@@ -30,6 +30,7 @@ import (
 	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize/feeds"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/scope"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/store"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/triage"
 )
@@ -101,6 +102,10 @@ type EngineRunner interface {
 // Options configures a Pipeline. The zero value is usable and selects the
 // default engines, a default runner, and the wall clock.
 type Options struct {
+	// Scope is the authorisation boundary: what this scan may probe. Nil
+	// derives one from the requested targets, which is the narrowest reading
+	// of what the operator asked for.
+	Scope *scope.Scope
 	// Matcher turns service fingerprints into known vulnerabilities. Nil
 	// disables version matching, which is what a scan that only trusts
 	// working checks wants.
@@ -142,6 +147,7 @@ type Pipeline struct {
 	triage        triage.Triage
 	suppressAbove float64
 	matcher       *cvematch.Matcher
+	scope         *scope.Scope
 }
 
 // New builds a Pipeline from options, filling in production defaults.
@@ -186,6 +192,7 @@ func New(options Options) *Pipeline {
 		triage:        options.Triage,
 		suppressAbove: options.SuppressAbove,
 		matcher:       options.Matcher,
+		scope:         options.Scope,
 	}
 }
 
@@ -222,20 +229,24 @@ type stage struct {
 	engine discovery.Engine
 	inputs func(*runState) []string
 	absorb func(*Pipeline, *Result, *runState, discovery.Output)
+	// active marks a stage that sends packets to the asset itself rather than
+	// asking somebody about it. Those are the stages scope governs: reading a
+	// public dataset about a host is not touching it, and a port scan is.
+	active bool
 }
 
 func goldenPath(engines EngineSet) []stage {
 	return []stage{
-		{StageSubdomainEnumeration, engines.Subfinder, subfinderInputs, absorbSubfinder},
+		{StageSubdomainEnumeration, engines.Subfinder, subfinderInputs, absorbSubfinder, false},
 		// Active enumeration runs after the passive pass and before
 		// resolution: it asks the zone about names nobody published, and
 		// whatever it finds is resolved, scanned and probed like any other
 		// discovered host.
-		{StageActiveEnumeration, engines.DNSEnum, dnsenumInputs, absorbDNSEnum},
-		{StageDNSResolution, engines.DNSX, dnsxInputs, absorbDNSX},
-		{StagePortScan, engines.Naabu, naabuInputs, absorbNaabu},
-		{StageWebProbe, engines.HTTPX, httpxInputs, absorbHTTPX},
-		{StageExposureDetection, engines.Nuclei, nucleiInputs, absorbNuclei},
+		{StageActiveEnumeration, engines.DNSEnum, dnsenumInputs, absorbDNSEnum, false},
+		{StageDNSResolution, engines.DNSX, dnsxInputs, absorbDNSX, false},
+		{StagePortScan, engines.Naabu, naabuInputs, absorbNaabu, true},
+		{StageWebProbe, engines.HTTPX, httpxInputs, absorbHTTPX, true},
+		{StageExposureDetection, engines.Nuclei, nucleiInputs, absorbNuclei, true},
 	}
 }
 
@@ -273,11 +284,36 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 
 	valid, invalid := target.ParseTargets(rawTargets)
 	filtered := target.Filter(valid, pipeline.exclusions)
-	result.Targets.Accepted = filtered.Accepted
 	result.Targets.Excluded = filtered.Excluded
 	result.Targets.Invalid = append(invalid, filtered.Invalid...)
 
-	if len(filtered.Accepted) == 0 {
+	// A scan always runs under a scope. Without one from the operator it is
+	// derived from what they asked for, which authorises no more than the
+	// request itself did.
+	if pipeline.scope == nil {
+		pipeline.scope = scope.FromTargets(filtered.Accepted)
+	}
+	result.Scope = pipeline.scope.Entries()
+	result.ScopeDerived = pipeline.scope.Derived()
+
+	// A requested target outside the scope is refused rather than trimmed:
+	// an operator who asked to scan something they have no authorisation for
+	// needs to be told, not quietly given a narrower scan.
+	accepted := make([]target.Target, 0, len(filtered.Accepted))
+	for _, candidate := range filtered.Accepted {
+		if decision := pipeline.scope.AllowsTarget(candidate); !decision.InScope {
+			result.Targets.Excluded = append(result.Targets.Excluded, target.ExcludedTarget{
+				Target: candidate,
+				Reason: "out of scope: " + decision.Reason,
+			})
+
+			continue
+		}
+		accepted = append(accepted, candidate)
+	}
+	result.Targets.Accepted = accepted
+
+	if len(accepted) == 0 {
 		finished, storeErr := pipeline.finish(ctx, result, unified, previous)
 
 		return finished, errors.Join(ErrNoTargets, storeErr)
@@ -291,7 +327,16 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 			return pipeline.finishWithoutStore(ctx, result, unified, previous), err
 		}
 
-		output, report := pipeline.runStage(ctx, current, current.inputs(state))
+		inputs := current.inputs(state)
+		if current.active {
+			// The gate. Everything an active stage is about to touch is
+			// checked against the scope here, whatever route it took to get
+			// into the input set: a value that arrived through a service, a
+			// URL or a redirect is still a packet aimed at somebody.
+			inputs = pipeline.inScopeOnly(&result, state, current.name, inputs)
+		}
+
+		output, report := pipeline.runStage(ctx, current, inputs)
 		mergeOutput(unified, report.Engine, output)
 		result.Stages = append(result.Stages, report)
 		if report.Status == StageStatusOK {
@@ -340,6 +385,14 @@ func (pipeline *Pipeline) admit(result *Result, state *runState, value string) (
 				target.InvalidTarget{Raw: value, Err: err},
 			)
 		}
+
+		return "", false
+	}
+
+	if decision := pipeline.scope.AllowsTarget(parsed); !decision.InScope {
+		// Found, recorded, and never handed to an engine. Discovery spreads
+		// past the boundary by design; probing must not follow it.
+		pipeline.recordOutOfScope(result, parsed.Value, decision.Reason, "discovery")
 
 		return "", false
 	}
@@ -443,6 +496,13 @@ func (pipeline *Pipeline) finishWithoutStore(
 	unified *graph.Graph,
 	previous history,
 ) Result {
+	// Everything discovered is classified against the boundary, not only what
+	// a stage was about to probe. An address that turned up in a resolution
+	// chain and was never queued for anything is still a neighbour the
+	// operator has no authorisation for, and the report is where they see
+	// that the boundary held.
+	pipeline.recordOutOfScopeInventory(&result, unified)
+
 	// Version matching runs on what the probes observed, after every engine
 	// and before the graph is read: its findings are findings like any other,
 	// so they dedupe, rank, persist and carry a lifecycle the same way.
@@ -667,6 +727,74 @@ func (pipeline *Pipeline) matchVersions(result *Result, unified *graph.Graph) {
 	}
 
 	result.Stages = append(result.Stages, report)
+}
+
+// inScopeOnly is the gate every active stage passes through.
+//
+// Discovery is allowed to find anything; probing is not allowed to touch
+// anything. Whatever an active stage was about to be handed is checked here
+// against the scope, and what fails is recorded as discovered, out of scope
+// and not scanned — visible in the inventory, never in a packet.
+//
+// It is deliberately the second check rather than the only one: values are
+// filtered when they are discovered too. Two gates cost nothing and mean a
+// value that reaches an input set by a route nobody thought about still does
+// not reach a target.
+func (pipeline *Pipeline) inScopeOnly(
+	result *Result,
+	state *runState,
+	stageName string,
+	inputs []string,
+) []string {
+	allowed := make([]string, 0, len(inputs))
+	for _, value := range inputs {
+		decision := pipeline.scope.Allows(value)
+		if decision.InScope {
+			allowed = append(allowed, value)
+
+			continue
+		}
+		pipeline.recordOutOfScope(result, value, decision.Reason, stageName)
+	}
+
+	return allowed
+}
+
+// recordOutOfScopeInventory classifies everything discovery found.
+//
+// The per-stage gate records what it withheld; this records the rest, so the
+// answer to "what did this scan find that it had no authorisation for" is
+// complete rather than a list of near misses.
+func (pipeline *Pipeline) recordOutOfScopeInventory(result *Result, unified *graph.Graph) {
+	for _, record := range unified.AssetRecords() {
+		value := record.Asset.Value
+		decision := pipeline.scope.Allows(value)
+		if decision.InScope {
+			continue
+		}
+		pipeline.recordOutOfScope(result, value, decision.Reason, "")
+	}
+}
+
+// recordOutOfScope reports an asset that was found and will not be touched.
+//
+// Once per value: a host that three stages would have probed is one thing an
+// operator needs to know about, not three.
+func (pipeline *Pipeline) recordOutOfScope(result *Result, value, reason, stageName string) {
+	for _, existing := range result.OutOfScope {
+		if existing.Value == value {
+			return
+		}
+	}
+	withheld := stageName
+	if withheld == "" {
+		withheld = "never queued for a probe"
+	}
+	result.OutOfScope = append(result.OutOfScope, OutOfScopeAsset{
+		Value:        value,
+		Reason:       reason,
+		WithheldFrom: withheld,
+	})
 }
 
 // splitInformational separates observations from exposures.
