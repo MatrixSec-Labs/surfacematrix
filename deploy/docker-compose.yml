@@ -64,6 +64,11 @@ services:
       MATRIX_AI_ALLOW_PUBLIC: ${MATRIX_AI_ALLOW_PUBLIC:-false}
       # Empty disables bearer authentication. Set it outside an isolated host.
       MATRIX_AUTH_TOKENS: ${MATRIX_AUTH_TOKENS:-}
+      # Which verifiers may declare an exposure verified. A verification
+      # outranks every ranking heuristic, so an empty keyring — the default —
+      # means nothing can: verification writes are refused until an operator
+      # names the keys they trust.
+      MATRIX_VERIFIER_KEYRING: ${MATRIX_VERIFIER_KEYRING:-}
     depends_on:
       postgres:
         condition: service_healthy
