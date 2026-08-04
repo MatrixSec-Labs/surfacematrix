@@ -419,3 +419,79 @@ func TestVerificationCrossesTheAdapter(t *testing.T) {
 		})
 	}
 }
+
+// TestCountersCrossTheAdapter covers the v0.2.2 fields. They are the server's
+// to keep, so a client that dropped them on the way in would be reporting a
+// history it invented rather than the one the server counted.
+func TestCountersCrossTheAdapter(t *testing.T) {
+	testCases := []struct {
+		name            string
+		counters        string
+		wantTimesSeen   *int
+		wantRegressions *int
+	}{
+		{
+			name:            "server-kept counters arrive",
+			counters:        `,"times_seen":7,"regressions":2`,
+			wantTimesSeen:   intPointer(7),
+			wantRegressions: intPointer(2),
+		},
+		{
+			// A backend predating v0.2.2 counts nothing, which has to arrive
+			// as "no count" rather than as zero: an exposure that is in the
+			// store was seen at least once.
+			name:     "a backend without them says nothing",
+			counters: "",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := `{"id":"f1","asset_id":"a1","kind":"cve","title":"finding",` +
+				`"source_engine":"nuclei","dedup_key":"abc","severity_raw":"critical",` +
+				`"template_id":"t","status":"open","first_seen":"2026-07-01T00:00:00Z",` +
+				`"last_seen":"2026-08-03T00:00:00Z"` + testCase.counters + `}`
+
+			server := httptest.NewServer(http.HandlerFunc(
+				func(writer http.ResponseWriter, _ *http.Request) {
+					writer.Header().Set("Content-Type", "application/json")
+					_, _ = writer.Write([]byte(body))
+				},
+			))
+			t.Cleanup(server.Close)
+
+			backend, err := runtime.New(runtime.Config{
+				BaseURL:    server.URL,
+				HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatalf("build runtime store: %v", err)
+			}
+
+			finding, err := backend.GetFinding(context.Background(), "f1")
+			if err != nil {
+				t.Fatalf("get finding: %v", err)
+			}
+
+			assertCounter(t, "times_seen", finding.TimesSeen, testCase.wantTimesSeen)
+			assertCounter(t, "regressions", finding.Regressions, testCase.wantRegressions)
+		})
+	}
+}
+
+func assertCounter(t *testing.T, name string, got, want *int) {
+	t.Helper()
+
+	switch {
+	case want == nil && got != nil:
+		t.Errorf("%s = %d, want none", name, *got)
+	case want != nil && got == nil:
+		t.Errorf("%s is missing, want %d", name, *want)
+	case want != nil && *got != *want:
+		t.Errorf("%s = %d, want %d", name, *got, *want)
+	}
+}
+
+func intPointer(value int) *int {
+	return &value
+}

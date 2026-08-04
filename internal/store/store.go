@@ -216,6 +216,13 @@ type Finding struct {
 	Factors      map[string]any
 	FirstSeen    time.Time
 	LastSeen     time.Time
+	// TimesSeen and Regressions are counted by the server, not by a client
+	// (data-model v0.2.2). Two scanners writing the same exposure would
+	// otherwise each count their own view of it and both would be wrong.
+	//
+	// Nil means the backend predates v0.2.2 and keeps no count.
+	TimesSeen   *int
+	Regressions *int
 	// Verification is nil when the backend predates data-model v0.3 or when
 	// nothing has verified this exposure, which are the same thing to a
 	// consumer: no evidence either way.

@@ -228,6 +228,7 @@ func (memory *Memory) UpsertFinding(
 	now := memory.now()
 	if id, exists := memory.findingKeys[upsert.DedupKey]; exists {
 		finding := memory.findings[id]
+		countObservation(finding, upsert)
 		mergeFinding(finding, upsert)
 		finding.LastSeen = now
 
@@ -250,6 +251,8 @@ func (memory *Memory) UpsertFinding(
 		Factors:      copyAttributes(upsert.Factors),
 		FirstSeen:    now,
 		LastSeen:     now,
+		TimesSeen:    intPointer(1),
+		Regressions:  intPointer(0),
 	}
 
 	memory.findings[finding.ID] = &finding
@@ -431,6 +434,39 @@ func mergeAsset(asset *Asset, upsert AssetUpsert) {
 	asset.Attributes = mergeAttributes(asset.Attributes, upsert.Attributes)
 }
 
+// countObservation keeps the server-owned counters of data-model v0.2.2.
+//
+// The server counts because a client cannot: two scanners writing the same
+// exposure would each count their own view of it, and neither would know
+// about the other. This backend is the server when it is the one in use, so
+// it counts here too — otherwise the same rescan would report different
+// history depending on which backend was configured.
+//
+// A regression is a return from fixed, which is the signal an operator
+// actually wants: an exposure that keeps coming back is a process problem,
+// not a patch problem.
+func countObservation(finding *Finding, upsert FindingUpsert) {
+	seen := 1
+	if finding.TimesSeen != nil {
+		seen = *finding.TimesSeen
+	}
+	finding.TimesSeen = intPointer(seen + 1)
+
+	regressions := 0
+	if finding.Regressions != nil {
+		regressions = *finding.Regressions
+	}
+	if finding.Status == FindingStatusFixed && upsert.Status != "" &&
+		upsert.Status != FindingStatusFixed {
+		regressions++
+	}
+	finding.Regressions = intPointer(regressions)
+}
+
+func intPointer(value int) *int {
+	return &value
+}
+
 func mergeFinding(finding *Finding, upsert FindingUpsert) {
 	if upsert.Title != "" {
 		finding.Title = upsert.Title
@@ -554,8 +590,19 @@ func copyFinding(finding Finding) Finding {
 	finding.Score = copyScore(finding.Score)
 	finding.ServiceID = copyString(finding.ServiceID)
 	finding.CVEID = copyString(finding.CVEID)
+	finding.TimesSeen = copyInt(finding.TimesSeen)
+	finding.Regressions = copyInt(finding.Regressions)
 
 	return finding
+}
+
+func copyInt(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+
+	return &copied
 }
 
 func copyString(value *string) *string {

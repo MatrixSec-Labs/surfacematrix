@@ -316,6 +316,8 @@ func findingFrom(finding data.Finding) store.Finding {
 		Factors:      nonNilAttributes(finding.Factors),
 		FirstSeen:    finding.FirstSeen,
 		LastSeen:     finding.LastSeen,
+		TimesSeen:    finding.TimesSeen,
+		Regressions:  finding.Regressions,
 		Verification: verificationFrom(finding.Verification),
 	}
 }
