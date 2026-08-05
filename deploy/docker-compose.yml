@@ -1,9 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Self-hosted SurfaceMatrix stack: the scanner, Matrix Runtime, and the
-# PostgreSQL it persists into. One command, everything local.
+# Complete single-host CTEM bundle: console, scanner, Matrix Runtime, and the
+# PostgreSQL they persist into. Bring up the product and open the console:
 #
-#   docker compose up -d                       # runtime + database
+#   docker compose --profile console up -d
+#   open http://localhost:${CONSOLE_PORT:-8081}
+#
+# The console profile needs a sibling matrix-console checkout with its
+# Dockerfile. Without that checkout, `docker compose up -d` still brings up
+# the runtime, database, and long-running scanner.
+#
+# The browser only talks to the console's origin. The console proxies /v1 to
+# matrixd over the private backend network because matrixd deliberately sends
+# no CORS headers: publishing it would weaken the same-origin assumptions of
+# the internal read-only console just to make packaging easier.
+#
+# The one-shot scanner remains available for direct use:
 #   docker compose run --rm surfacematrix scan example.com
 #
 # Data sovereignty is the default and stays that way unless you change it:
@@ -43,6 +55,8 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    networks:
+      - backend
 
   matrixd:
     build:
@@ -53,8 +67,6 @@ services:
         # being restarted is the point of this bundle.
         GO_TAGS: postgres
         VERSION: ${MATRIX_VERSION:-dev}
-    ports:
-      - "${MATRIX_PORT:-8080}:8080"
     environment:
       MATRIX_LISTEN: ":8080"
       MATRIX_PG_DSN: postgres://${POSTGRES_USER:-matrix}:${POSTGRES_PASSWORD:-matrix}@postgres:5432/${POSTGRES_DB:-matrix}?sslmode=disable
@@ -78,8 +90,10 @@ services:
       timeout: 3s
       start_period: 5s
     restart: unless-stopped
+    networks:
+      - backend
 
-  # A scanner is not a daemon: this service exists to be run, not to stay up.
+  # The CLI scanner exists to be run, not to stay up.
   #
   #   docker compose run --rm surfacematrix scan example.com
   #   docker compose run --rm surfacematrix feeds update
@@ -111,7 +125,69 @@ services:
     depends_on:
       matrixd:
         condition: service_healthy
+    networks:
+      - backend
+      - edge
+
+  # This worker turns targets added through the console into scans. It shares
+  # the CLI scanner's image, configuration, and feed cache, but stays up and
+  # polls the bundle-local runtime for jobs.
+  scanner:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        WITH_ENGINES: ${WITH_ENGINES:-true}
+        VERSION: ${SURFACEMATRIX_VERSION:-dev}
+    command: ["serve"]
+    environment:
+      # Persist through the runtime in this stack rather than in memory.
+      MATRIX_RUNTIME_URL: http://matrixd:8080
+      MATRIX_RUNTIME_TOKEN: ${MATRIX_AUTH_TOKEN:-}
+      # AI triage is off unless a gateway is configured; the scan says so.
+      MATRIX_AI_URL: ${MATRIX_AI_URL:-}
+      MATRIX_AI_PROVIDER: ${MATRIX_AI_PROVIDER:-}
+      MATRIX_AI_MODEL: ${MATRIX_AI_MODEL:-}
+      MATRIX_AI_TOKEN: ${MATRIX_AI_TOKEN:-}
+      MATRIX_AI_ALLOW_PUBLIC: ${MATRIX_AI_ALLOW_PUBLIC:-false}
+    volumes:
+      # The daemon and one-shot commands see the same KEV/EPSS cache.
+      - feeds:/var/lib/surfacematrix
+    depends_on:
+      matrixd:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - backend
+      - edge
+
+  # matrix-console terminates the browser connection and proxies /v1 to
+  # matrixd, keeping every browser request same-origin. It is opt-in until the
+  # console repository's Dockerfile lands, so the base stack remains usable.
+  console:
+    profiles: ["console"]
+    build:
+      context: ${MATRIX_CONSOLE_PATH:-../../matrix-console}
+      dockerfile: Dockerfile
+    environment:
+      MATRIX_RUNTIME_UPSTREAM: http://matrixd:8080
+    ports:
+      - "${CONSOLE_PORT:-8081}:80"
+    depends_on:
+      matrixd:
+        condition: service_healthy
+    networks:
+      - backend
+      - edge
 
 volumes:
   pgdata:
   feeds:
+
+networks:
+  # Runtime and database traffic never leaves this bundle.
+  backend:
+    internal: true
+  # Only the console publishes a browser-facing port; scanners also join this
+  # network because scans and feed updates need outbound internet access.
+  edge:
