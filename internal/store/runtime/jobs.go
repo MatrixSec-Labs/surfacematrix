@@ -69,10 +69,12 @@ func scanJobFrom(job data.ScanJob) store.ScanJob {
 		ID:         job.ID,
 		Target:     job.Target,
 		Engines:    append([]string(nil), job.Engines...),
+		Scope:      append([]string(nil), job.Scope...),
 		Status:     job.Status,
 		Stats:      nonNilAttributes(job.Stats),
 		StartedAt:  job.StartedAt,
 		FinishedAt: job.FinishedAt,
+		ClaimedAt:  job.ClaimedAt,
 		CreatedAt:  job.CreatedAt,
 	}
 }

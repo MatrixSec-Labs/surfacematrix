@@ -3,7 +3,7 @@ module github.com/MatrixSec-Labs/surfacematrix
 go 1.23.0
 
 require (
-	github.com/MatrixSec-Labs/matrix-sdk/go v0.1.5
+	github.com/MatrixSec-Labs/matrix-sdk/go v0.1.6-0.20260805132600-7251d1ed2c85
 	github.com/spf13/cobra v1.9.1
 )
 

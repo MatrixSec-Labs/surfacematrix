@@ -129,6 +129,49 @@ func TestOutOfScopeAssetsAreNeverProbed(t *testing.T) {
 	}
 }
 
+// TestInScopeOnlyGateFiltersAndRecordsRefusals exercises the active-stage
+// gate directly, independent of the discovery admission paths that normally
+// filter these values first.
+func TestInScopeOnlyGateFiltersAndRecordsRefusals(t *testing.T) {
+	pipeline := scopedPipeline(t, newFixtureRunner(), "*.acme.test")
+	result := Result{}
+	stageName := "nuclei"
+	inputs := []string{
+		"api.acme.test",
+		"api.partner.example",
+		"https://web.acme.test",
+		"198.51.100.9",
+		"api.partner.example",
+	}
+
+	got := pipeline.inScopeOnly(&result, newRunState(), stageName, inputs)
+	want := []string{"api.acme.test", "https://web.acme.test"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("inScopeOnly() = %v, want %v", got, want)
+	}
+
+	if len(result.OutOfScope) != 2 {
+		t.Fatalf("out of scope = %+v, want the two refused values once each",
+			result.OutOfScope)
+	}
+	recorded := map[string]int{}
+	for _, refused := range result.OutOfScope {
+		recorded[refused.Value]++
+		if refused.Reason == "" {
+			t.Errorf("%q was refused without a reason", refused.Value)
+		}
+		if refused.WithheldFrom != stageName {
+			t.Errorf("%q was withheld from %q, want %q",
+				refused.Value, refused.WithheldFrom, stageName)
+		}
+	}
+	for _, value := range []string{"api.partner.example", "198.51.100.9"} {
+		if recorded[value] != 1 {
+			t.Errorf("%q was recorded %d times, want once", value, recorded[value])
+		}
+	}
+}
+
 // TestPassiveDiscoveryStillReportsWhatItFinds: the boundary is on probing,
 // not on knowing. An inventory that hides the neighbour is less useful and no
 // safer.
@@ -153,11 +196,10 @@ func TestPassiveDiscoveryStillReportsWhatItFinds(t *testing.T) {
 	}
 }
 
-// TestScopeSurvivesEveryRouteIntoAnActiveStage tries the ways an out-of-scope
-// value could reach a probe other than through subdomain enumeration: an
-// address from resolution, a live host from the port scan, a URL from the web
-// probe. Each is a separate input set, and each has to be filtered.
-func TestScopeSurvivesEveryRouteIntoAnActiveStage(t *testing.T) {
+// TestLateArrivingValuesAreStillFiltered proves values that arrive through a
+// service, a live host or a probed URL are filtered before a later active
+// stage can touch them.
+func TestLateArrivingValuesAreStillFiltered(t *testing.T) {
 	runner := newFixtureRunner()
 	runner.summaries[fakeSubfinder.Name()] = okSummary(fakeSubfinder, discovery.Output{})
 	runner.summaries[fakeDNSEnum.Name()] = okSummary(fakeDNSEnum, discovery.Output{})

@@ -474,14 +474,20 @@ const (
 
 // ScanJob is a scan somebody asked for, waiting to be run.
 type ScanJob struct {
-	ID         string
-	Target     string
-	Engines    []string
+	ID      string
+	Target  string
+	Engines []string
+	// Scope is the job's own authorisation boundary, in surfacematrix scope
+	// syntax.
+	Scope      []string
 	Status     string
 	Stats      map[string]any
 	StartedAt  *time.Time
 	FinishedAt *time.Time
-	CreatedAt  time.Time
+	// ClaimedAt is the runtime's lease timestamp; serve carries it without
+	// using it so this mirror does not invent a different job.
+	ClaimedAt *time.Time
+	CreatedAt time.Time
 }
 
 // ScanJobFilter selects jobs to list.

@@ -479,6 +479,82 @@ func TestCountersCrossTheAdapter(t *testing.T) {
 	}
 }
 
+// TestScanJobScopeAndClaimCrossTheAdapter covers fields owned by different
+// sides of the queue. Dropping either would make the store mirror describe a
+// different authorisation boundary or lease history from the runtime.
+func TestScanJobScopeAndClaimCrossTheAdapter(t *testing.T) {
+	claimedAt := time.Date(2026, time.August, 5, 13, 30, 0, 0, time.UTC)
+	testCases := []struct {
+		name          string
+		fields        string
+		wantScope     []string
+		wantClaimedAt *time.Time
+	}{
+		{
+			name: "scope and claim arrive",
+			fields: `,"scope":["*.acme.test","!admin.acme.test"],` +
+				`"claimed_at":"2026-08-05T13:30:00Z"`,
+			wantScope:     []string{"*.acme.test", "!admin.acme.test"},
+			wantClaimedAt: &claimedAt,
+		},
+		{
+			name:   "an older job has neither",
+			fields: "",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			body := `{"items":[{"id":"job-1","target":"acme.test",` +
+				`"engines":["nuclei"],"status":"pending",` +
+				`"created_at":"2026-08-05T13:00:00Z"` + testCase.fields +
+				`}],"next_cursor":null}`
+
+			server := httptest.NewServer(http.HandlerFunc(
+				func(writer http.ResponseWriter, _ *http.Request) {
+					writer.Header().Set("Content-Type", "application/json")
+					_, _ = writer.Write([]byte(body))
+				},
+			))
+			t.Cleanup(server.Close)
+
+			backend, err := runtime.New(runtime.Config{
+				BaseURL:    server.URL,
+				HTTPClient: server.Client(),
+			})
+			if err != nil {
+				t.Fatalf("build runtime store: %v", err)
+			}
+
+			page, err := backend.ListScanJobs(context.Background(), store.ScanJobFilter{
+				Status: store.ScanJobPending,
+			})
+			if err != nil {
+				t.Fatalf("list scan jobs: %v", err)
+			}
+			if len(page.Items) != 1 {
+				t.Fatalf("jobs = %d, want one", len(page.Items))
+			}
+
+			job := page.Items[0]
+			if strings.Join(job.Scope, ",") != strings.Join(testCase.wantScope, ",") {
+				t.Errorf("scope = %v, want %v", job.Scope, testCase.wantScope)
+			}
+			if testCase.wantScope == nil && job.Scope != nil {
+				t.Errorf("scope = %v, want nil", job.Scope)
+			}
+			switch {
+			case testCase.wantClaimedAt == nil && job.ClaimedAt != nil:
+				t.Errorf("claimed_at = %s, want nil", job.ClaimedAt)
+			case testCase.wantClaimedAt != nil && job.ClaimedAt == nil:
+				t.Errorf("claimed_at is nil, want %s", testCase.wantClaimedAt)
+			case testCase.wantClaimedAt != nil && !job.ClaimedAt.Equal(*testCase.wantClaimedAt):
+				t.Errorf("claimed_at = %s, want %s", job.ClaimedAt, testCase.wantClaimedAt)
+			}
+		})
+	}
+}
+
 func assertCounter(t *testing.T, name string, got, want *int) {
 	t.Helper()
 

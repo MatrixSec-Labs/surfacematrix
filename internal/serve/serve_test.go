@@ -157,6 +157,29 @@ func newWorker(t *testing.T, options serve.Options) *serve.Worker {
 	return worker
 }
 
+func assertRefusedWithoutClaim(
+	t *testing.T,
+	queue *fakeQueue,
+	scanner *recordingScanner,
+) {
+	t.Helper()
+
+	if len(scanner.targets) != 0 {
+		t.Errorf("scanned %v despite refusing the job", scanner.targets)
+	}
+	if queue.status("a") != store.ScanJobFailed {
+		t.Errorf("job status = %q, want failed", queue.status("a"))
+	}
+	for _, patch := range queue.patches {
+		if strings.HasSuffix(patch, store.ScanJobRunning) {
+			t.Errorf("the refused job was claimed: %v", queue.patches)
+		}
+	}
+	if stats := queue.stats("a"); stats["error"] == nil {
+		t.Errorf("stats = %v, want the refusal recorded", stats)
+	}
+}
+
 // TestJobIsClaimedScannedAndCompleted is the loop the mode exists for.
 func TestJobIsClaimedScannedAndCompleted(t *testing.T) {
 	queue := newQueue("acme.test")
@@ -188,7 +211,8 @@ func TestJobIsClaimedScannedAndCompleted(t *testing.T) {
 func TestScanIsScopedToTheJobsTarget(t *testing.T) {
 	queue := newQueue("acme.test")
 	scanner := &recordingScanner{}
-	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner})
+	log := &bytes.Buffer{}
+	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner, Log: log})
 
 	if _, err := worker.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run once: %v", err)
@@ -207,6 +231,104 @@ func TestScanIsScopedToTheJobsTarget(t *testing.T) {
 		if got := authorised.Allows(candidate).InScope; got != want {
 			t.Errorf("the job's scope Allows(%q) = %v, want %v", candidate, got, want)
 		}
+	}
+	if !strings.Contains(log.String(), "scope derived from target") {
+		t.Errorf("log = %q, want it to identify the derived scope", log.String())
+	}
+}
+
+// TestScanUsesTheJobsOwnScope: the requester's boundary may be narrower than
+// what its target alone would imply, and silently deriving would erase that
+// restriction.
+func TestScanUsesTheJobsOwnScope(t *testing.T) {
+	queue := newQueue("acme.test")
+	queue.jobs["a"].Scope = []string{"*.acme.test", "!admin.acme.test"}
+	scanner := &recordingScanner{}
+	log := &bytes.Buffer{}
+	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner, Log: log})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if len(scanner.scopes) != 1 {
+		t.Fatalf("scopes = %d, want one per job", len(scanner.scopes))
+	}
+
+	authorised := scanner.scopes[0]
+	for candidate, want := range map[string]bool{
+		"api.acme.test":   true,
+		"acme.test":       true,
+		"admin.acme.test": false,
+		"partner.example": false,
+	} {
+		if got := authorised.Allows(candidate).InScope; got != want {
+			t.Errorf("the job's scope Allows(%q) = %v, want %v", candidate, got, want)
+		}
+	}
+	if !strings.Contains(log.String(), "scope provided by job") {
+		t.Errorf("log = %q, want it to identify the job-provided scope", log.String())
+	}
+}
+
+// TestServerExclusionsNarrowTheJobsScope: a deployment's standing refusal
+// must survive a wider programme scope without making every such job
+// impossible to run on that deployment.
+func TestServerExclusionsNarrowTheJobsScope(t *testing.T) {
+	queue := newQueue("acme.test")
+	queue.jobs["a"].Scope = []string{"*.acme.test"}
+	scanner := &recordingScanner{}
+	admissible, err := scope.Parse([]string{"*.acme.test", "!admin.acme.test"})
+	if err != nil {
+		t.Fatalf("parse scope: %v", err)
+	}
+	worker := newWorker(t, serve.Options{
+		Queue: queue, Scanner: scanner, Admissible: admissible,
+	})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if len(scanner.scopes) != 1 {
+		t.Fatalf("scopes = %d, want the claimed job to run", len(scanner.scopes))
+	}
+	wantLifecycle := []string{"a:" + store.ScanJobRunning, "a:" + store.ScanJobCompleted}
+	if strings.Join(queue.patches, ",") != strings.Join(wantLifecycle, ",") {
+		t.Errorf("lifecycle = %v, want %v", queue.patches, wantLifecycle)
+	}
+
+	authorised := scanner.scopes[0]
+	for candidate, want := range map[string]bool{
+		"api.acme.test":   true,
+		"admin.acme.test": false,
+	} {
+		if got := authorised.Allows(candidate).InScope; got != want {
+			t.Errorf("effective scope Allows(%q) = %v, want %v", candidate, got, want)
+		}
+	}
+}
+
+// TestServerExclusionCoveringTheTargetIsRefused: narrowing must happen
+// before the target check or a job can be claimed for a target this
+// deployment has explicitly refused to touch.
+func TestServerExclusionCoveringTheTargetIsRefused(t *testing.T) {
+	queue := newQueue("api.acme.test")
+	queue.jobs["a"].Scope = []string{"*.acme.test"}
+	scanner := &recordingScanner{}
+	admissible, err := scope.Parse([]string{"*.acme.test", "!api.acme.test"})
+	if err != nil {
+		t.Fatalf("parse scope: %v", err)
+	}
+	log := &bytes.Buffer{}
+	worker := newWorker(t, serve.Options{
+		Queue: queue, Scanner: scanner, Admissible: admissible, Log: log,
+	})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	assertRefusedWithoutClaim(t, queue, scanner)
+	if !strings.Contains(log.String(), "does not cover its own target") {
+		t.Errorf("log = %q, want the narrowed-scope refusal explained", log.String())
 	}
 }
 
@@ -249,6 +371,77 @@ func TestJobOutsideTheServersScopeIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(log.String(), "outside what this server is authorised") {
 		t.Errorf("log = %q, want the refusal explained", log.String())
+	}
+}
+
+// TestJobScopeOutsideTheServersScopeIsRefused: checking only the target would
+// let a job grant itself a wider boundary after passing admission.
+func TestJobScopeOutsideTheServersScopeIsRefused(t *testing.T) {
+	queue := newQueue("acme.test")
+	queue.jobs["a"].Scope = []string{"*.partner.example"}
+	scanner := &recordingScanner{}
+	admissible, err := scope.Parse([]string{"*.acme.test"})
+	if err != nil {
+		t.Fatalf("parse scope: %v", err)
+	}
+
+	log := &bytes.Buffer{}
+	worker := newWorker(t, serve.Options{
+		Queue: queue, Scanner: scanner, Admissible: admissible, Log: log,
+	})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	assertRefusedWithoutClaim(t, queue, scanner)
+	if !strings.Contains(log.String(), "*.partner.example") {
+		t.Errorf("log = %q, want the offending scope entry named", log.String())
+	}
+}
+
+func TestInvalidJobScopesAreRefused(t *testing.T) {
+	testCases := []struct {
+		name      string
+		target    string
+		entries   []string
+		wantInLog string
+	}{
+		{
+			name:      "scope does not cover its own target",
+			target:    "acme.test",
+			entries:   []string{"*.other.example"},
+			wantInLog: "does not cover its own target",
+		},
+		{
+			name:      "scope has an unparsable entry",
+			target:    "acme.test",
+			entries:   []string{"not a scope entry"},
+			wantInLog: "cannot be parsed",
+		},
+		{
+			name:      "scope only excludes",
+			target:    "acme.test",
+			entries:   []string{"!x.acme.test"},
+			wantInLog: "authorises nothing",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			queue := newQueue(testCase.target)
+			queue.jobs["a"].Scope = testCase.entries
+			scanner := &recordingScanner{}
+			log := &bytes.Buffer{}
+			worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner, Log: log})
+
+			if _, err := worker.RunOnce(context.Background()); err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			assertRefusedWithoutClaim(t, queue, scanner)
+			if !strings.Contains(log.String(), testCase.wantInLog) {
+				t.Errorf("log = %q, want it to contain %q", log.String(), testCase.wantInLog)
+			}
+		})
 	}
 }
 
@@ -409,6 +602,7 @@ func (runner *spreadingRunner) Run(
 		if name == "subfinder" {
 			summary.Output.Assets = append(summary.Output.Assets,
 				graph.Asset{Value: "api.acme.test"},
+				graph.Asset{Value: "admin.acme.test"},
 				graph.Asset{Value: "api.partner.example"},
 			)
 		}
@@ -463,6 +657,7 @@ func (scanner *pipelineScanner) Scan(
 // touch.
 func TestOutOfScopeAssetsAreNeverProbedInServeMode(t *testing.T) {
 	queue := newQueue("acme.test")
+	queue.jobs["a"].Scope = []string{"*.acme.test", "!admin.acme.test"}
 	runner := &spreadingRunner{inputs: map[string][]string{}}
 	worker := newWorker(t, serve.Options{
 		Queue:   queue,
@@ -476,7 +671,7 @@ func TestOutOfScopeAssetsAreNeverProbedInServeMode(t *testing.T) {
 		t.Fatalf("job status = %q, want completed", queue.status("a"))
 	}
 
-	authorised, err := scope.Parse([]string{"*.acme.test"})
+	authorised, err := scope.Parse(queue.jobs["a"].Scope)
 	if err != nil {
 		t.Fatalf("parse scope: %v", err)
 	}
@@ -492,9 +687,11 @@ func TestOutOfScopeAssetsAreNeverProbedInServeMode(t *testing.T) {
 		}
 	}
 
-	// And the neighbour is still reported, because the boundary is on
-	// probing rather than on knowing.
-	if queue.stats("a")["out_of_scope"] == 0 {
-		t.Error("nothing was reported out of scope, so the gate was never exercised")
+	// Both the excluded host and the neighbour are still reported, because
+	// the boundary is on probing rather than on knowing.
+	outOfScope, ok := queue.stats("a")["out_of_scope"].(int)
+	if !ok || outOfScope < 2 {
+		t.Errorf("out_of_scope = %v, want the exclusion and neighbour reported",
+			queue.stats("a")["out_of_scope"])
 	}
 }
