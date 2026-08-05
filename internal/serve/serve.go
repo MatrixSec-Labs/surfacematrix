@@ -12,9 +12,10 @@
 // The scope rules do not soften here. A job arriving over an API is still an
 // instruction to send packets at somebody, and the authorisation boundary is
 // enforced the same way it is on the command line: the scan runs under a
-// scope derived from the job's target, an operator can additionally declare
-// which targets this server may accept at all, and anything discovered
-// outside the boundary is reported and never probed.
+// scope supplied by the job or, for older jobs, derived from its target. An
+// operator can additionally declare the widest boundary this server may
+// accept, and anything discovered outside the job's boundary is reported and
+// never probed.
 package serve
 
 import (
@@ -45,8 +46,8 @@ type Options struct {
 	Queue store.JobQueue
 	// Scanner runs them.
 	Scanner Scanner
-	// Admissible declares which targets this server may accept at all. Nil
-	// accepts any target and scans it under a scope derived from it.
+	// Admissible declares the widest boundary this server may accept at all.
+	// Nil accepts any job boundary.
 	//
 	// This is the deployment's own authorisation, distinct from the scan's:
 	// whoever runs the server decides what it is allowed to be pointed at,
@@ -181,7 +182,12 @@ func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
 		return false
 	}
 
-	worker.logf("job %s claimed: scanning %s under %v", job.ID, job.Target, authorised.Entries())
+	scopeOrigin := "scope provided by job"
+	if authorised.Derived() {
+		scopeOrigin = "scope derived from target"
+	}
+	worker.logf("job %s claimed: scanning %s under %s %v",
+		job.ID, job.Target, scopeOrigin, authorised.Entries())
 
 	result, err := worker.scanner.Scan(ctx, job.Target, authorised)
 	if err != nil {
@@ -210,19 +216,51 @@ func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
 
 // scopeFor decides what a job is allowed to touch.
 //
-// The scan runs under a scope derived from the job's own target, which is the
-// narrowest reading of what was asked for and matches what the command line
-// does with no --scope. The server's own scope, when one is configured, is an
-// admission rule rather than a widening: it says which targets this
-// deployment may be pointed at, and a job naming anything else is refused.
-//
-// The contract has no per-job scope field, so a job cannot yet ask for a
-// boundary wider than its target implies. That is a gap worth closing in the
-// contract rather than working around here.
+// A job's own scope is the requester's boundary and must fit wholly inside
+// the server's: accepting an entry the deployment does not cover would let a
+// job grant itself authority. Older jobs have no boundary, so they retain the
+// narrow scope derived from their target.
 func (worker *Worker) scopeFor(job store.ScanJob) (*scope.Scope, string) {
 	parsed, err := target.ParseTarget(job.Target)
 	if err != nil {
 		return nil, fmt.Sprintf("target %q is not scannable: %v", job.Target, err)
+	}
+
+	if len(job.Scope) > 0 {
+		if worker.admissible != nil {
+			for _, entry := range job.Scope {
+				if decision := worker.admissible.CoversEntry(entry); !decision.InScope {
+					return nil, fmt.Sprintf(
+						"job scope entry %q is outside what this server is authorised to scan: %s",
+						entry, decision.Reason,
+					)
+				}
+			}
+		}
+
+		entries := append([]string(nil), job.Scope...)
+		if worker.admissible != nil {
+			// A deployment's exclusion is a standing refusal a job cannot
+			// widen. Merging it narrows the request while keeping wider
+			// programme scopes runnable on a more restrictive server.
+			entries = append(entries, worker.admissible.ExclusionEntries()...)
+		}
+		authorised, err := scope.Parse(entries)
+		if err != nil {
+			return nil, fmt.Sprintf("job scope cannot be parsed: %v", err)
+		}
+		if authorised.IsEmpty() {
+			return nil, "job scope authorises nothing"
+		}
+
+		if decision := authorised.AllowsTarget(parsed); !decision.InScope {
+			return nil, fmt.Sprintf(
+				"job scope does not cover its own target %q: %s",
+				job.Target, decision.Reason,
+			)
+		}
+
+		return authorised, ""
 	}
 
 	if worker.admissible != nil {

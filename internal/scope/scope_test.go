@@ -297,6 +297,132 @@ func TestRangesAskedAboutAsValues(t *testing.T) {
 	}
 }
 
+func TestScopeCoversEntry(t *testing.T) {
+	testCases := []struct {
+		name        string
+		authorised  []string
+		entry       string
+		want        bool
+		reasonNames string
+	}{
+		{
+			name:        "same wildcard",
+			authorised:  []string{"*.acme.test"},
+			entry:       "*.acme.test",
+			want:        true,
+			reasonNames: "*.acme.test",
+		},
+		{
+			name:        "parent wildcard",
+			authorised:  []string{"*.acme.test"},
+			entry:       "*.dev.acme.test",
+			want:        true,
+			reasonNames: "*.acme.test",
+		},
+		{
+			name:        "bare host cannot cover wildcard",
+			authorised:  []string{"acme.test"},
+			entry:       "*.acme.test",
+			want:        false,
+			reasonNames: "*.acme.test",
+		},
+		{
+			name:        "wildcard covers bare host",
+			authorised:  []string{"*.acme.test"},
+			entry:       "api.acme.test",
+			want:        true,
+			reasonNames: "*.acme.test",
+		},
+		{
+			name:        "larger range covers smaller",
+			authorised:  []string{"198.51.100.0/24"},
+			entry:       "198.51.100.0/25",
+			want:        true,
+			reasonNames: "198.51.100.0/24",
+		},
+		{
+			name:        "smaller range cannot cover larger",
+			authorised:  []string{"198.51.100.0/25"},
+			entry:       "198.51.100.0/24",
+			want:        false,
+			reasonNames: "198.51.100.0/24",
+		},
+		{
+			name:        "exclusion only narrows",
+			authorised:  nil,
+			entry:       "!anything",
+			want:        true,
+			reasonNames: "!anything",
+		},
+		{
+			name:        "unparsable entry",
+			authorised:  []string{"*.acme.test"},
+			entry:       "not a scope entry",
+			want:        false,
+			reasonNames: "not a scope entry",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			authorised := mustParse(t, testCase.authorised...)
+			decision := authorised.CoversEntry(testCase.entry)
+			if decision.InScope != testCase.want {
+				t.Errorf("CoversEntry(%q) = %v (%s), want %v",
+					testCase.entry, decision.InScope, decision.Reason, testCase.want)
+			}
+			if !strings.Contains(decision.Reason, testCase.reasonNames) {
+				t.Errorf("reason = %q, want it to name %q",
+					decision.Reason, testCase.reasonNames)
+			}
+		})
+	}
+}
+
+func TestExclusionEntries(t *testing.T) {
+	t.Run("entries round trip through Parse", func(t *testing.T) {
+		authorised := mustParse(t,
+			"*.acme.test",
+			"!admin.acme.test",
+			"!*.dev.acme.test",
+			"!198.51.100.7",
+		)
+		want := []string{
+			"!admin.acme.test",
+			"!*.dev.acme.test",
+			"!198.51.100.7",
+		}
+
+		got := authorised.ExclusionEntries()
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("ExclusionEntries() = %v, want %v", got, want)
+		}
+
+		roundTripped, err := scope.Parse(got)
+		if err != nil {
+			t.Fatalf("parse exclusion entries: %v", err)
+		}
+		if entries := roundTripped.ExclusionEntries(); strings.Join(entries, ",") != strings.Join(want, ",") {
+			t.Errorf("round-tripped entries = %v, want %v", entries, want)
+		}
+	})
+
+	for _, testCase := range []struct {
+		name  string
+		scope *scope.Scope
+	}{
+		{name: "no exclusions", scope: mustParse(t, "*.acme.test")},
+		{name: "nil scope"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			entries := testCase.scope.ExclusionEntries()
+			if entries == nil || len(entries) != 0 {
+				t.Errorf("ExclusionEntries() = %v, want an empty slice", entries)
+			}
+		})
+	}
+}
+
 // TestASNTargetsAreRefused: an ASN authorises nothing, so asking to scan one
 // has to be refused rather than silently treated as permission.
 func TestASNTargetsAreRefused(t *testing.T) {

@@ -736,10 +736,10 @@ func (pipeline *Pipeline) matchVersions(result *Result, unified *graph.Graph) {
 // against the scope, and what fails is recorded as discovered, out of scope
 // and not scanned — visible in the inventory, never in a packet.
 //
-// It is deliberately the second check rather than the only one: values are
-// filtered when they are discovered too. Two gates cost nothing and mean a
-// value that reaches an input set by a route nobody thought about still does
-// not reach a target.
+// Every current path into an input set is already filtered by admit when the
+// value is discovered, so this gate changes no outcome today. It remains so a
+// future stage or absorb function that forgets the first gate still cannot
+// reach a target.
 func (pipeline *Pipeline) inScopeOnly(
 	result *Result,
 	state *runState,

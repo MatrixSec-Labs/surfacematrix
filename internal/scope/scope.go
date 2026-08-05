@@ -115,6 +115,21 @@ func (scope *Scope) Entries() []string {
 	return entries
 }
 
+// ExclusionEntries returns this scope's exclusions in entry form, so
+// another scope can be narrowed by them.
+func (scope *Scope) ExclusionEntries() []string {
+	if scope == nil {
+		return []string{}
+	}
+
+	entries := make([]string, 0, len(scope.exclusions))
+	for _, entry := range scope.exclusions {
+		entries = append(entries, "!"+entry.raw)
+	}
+
+	return entries
+}
+
 // Parse builds a scope from entries: one per line or one per flag value.
 //
 // Blank lines and comments are ignored. A leading "!" marks an entry as out
@@ -314,6 +329,57 @@ func (scope *Scope) Allows(value string) Decision {
 	}
 
 	return Decision{Reason: "no scope entry covers it"}
+}
+
+// CoversEntry reports whether this scope authorises everything a scope
+// entry would.
+func (scope *Scope) CoversEntry(entry string) Decision {
+	line := strings.TrimSpace(entry)
+	if strings.HasPrefix(line, "!") {
+		return Decision{
+			InScope: true,
+			Reason: fmt.Sprintf(
+				"scope entry %q is an exclusion, so it only narrows the requested scope",
+				entry,
+			),
+		}
+	}
+
+	parsed, err := parseEntry(line)
+	if err != nil {
+		return Decision{Reason: fmt.Sprintf("scope entry %q is not covered: %v", entry, err)}
+	}
+	if scope == nil {
+		return Decision{Reason: fmt.Sprintf(
+			"scope entry %q is not covered because no scope is configured", entry,
+		)}
+	}
+
+	if parsed.kind == ruleHost && parsed.wildcard {
+		// A wildcard asks for an unbounded set of names, so checking its root
+		// as one host would turn exact authorisation into subtree
+		// authorisation. Only another wildcard can prove the whole set.
+		for _, allowed := range scope.hosts {
+			if allowed.wildcard &&
+				(parsed.host == allowed.host || strings.HasSuffix(parsed.host, "."+allowed.host)) {
+				return Decision{
+					InScope: true,
+					Reason: fmt.Sprintf(
+						"scope entry %q is covered by %q", entry, allowed.raw,
+					),
+				}
+			}
+		}
+
+		return Decision{Reason: fmt.Sprintf(
+			"scope entry %q is not covered by a wildcard scope entry", entry,
+		)}
+	}
+
+	decision := scope.Allows(parsed.raw)
+	decision.Reason = fmt.Sprintf("scope entry %q: %s", entry, decision.Reason)
+
+	return decision
 }
 
 // AllowsTarget reports whether a parsed target may be probed.
