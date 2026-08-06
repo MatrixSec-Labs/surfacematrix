@@ -190,8 +190,8 @@ func TestDiffTreatsIdentityChangesAsSeparateExposures(t *testing.T) {
 
 				return current
 			},
-			wantOld: StateOpen,
-			wantNew: StateOpen,
+			wantOld: StateChanged,
+			wantNew: StateChanged,
 		},
 	}
 
@@ -212,7 +212,7 @@ func TestDiffTreatsIdentityChangesAsSeparateExposures(t *testing.T) {
 			if old.State != testCase.wantOld {
 				t.Errorf("original exposure = %q, want %q", old.State, testCase.wantOld)
 			}
-			if testCase.wantOld == StateOpen {
+			if testCase.wantOld != StateFixed {
 				// Detail refreshes even when the identity does not change.
 				if old.Record.Severity != "critical" || old.Record.Score != 71.0 {
 					t.Errorf("record = %+v, want the current detail", old.Record)
@@ -226,6 +226,127 @@ func TestDiffTreatsIdentityChangesAsSeparateExposures(t *testing.T) {
 				t.Errorf("changed exposure = %q, want %q", current.State, testCase.wantNew)
 			}
 		})
+	}
+}
+
+func TestDiffClassifiesPostureMovement(t *testing.T) {
+	testCases := []struct {
+		name         string
+		baseline     map[string]Entry
+		current      []Record
+		wantState    State
+		wantCounts   [6]int
+		wantDedupKey string
+	}{
+		{
+			name: "tier moved",
+			baseline: map[string]Entry{
+				"exposure": baselineEntry(record("exposure"), StateOpen),
+			},
+			current: []Record{func() Record {
+				moved := record("exposure")
+				moved.Tier = "P1"
+
+				return moved
+			}()},
+			wantState:    StateChanged,
+			wantCounts:   [6]int{0, 1, 0, 0, 0, 0},
+			wantDedupKey: "exposure",
+		},
+		{
+			name: "score moved",
+			baseline: map[string]Entry{
+				"exposure": baselineEntry(record("exposure"), StateOpen),
+			},
+			current: []Record{func() Record {
+				moved := record("exposure")
+				moved.Score += 0.1
+
+				return moved
+			}()},
+			wantState:    StateChanged,
+			wantCounts:   [6]int{0, 1, 0, 0, 0, 0},
+			wantDedupKey: "exposure",
+		},
+		{
+			name: "both identical",
+			baseline: map[string]Entry{
+				"exposure": baselineEntry(record("exposure"), StateOpen),
+			},
+			current:      []Record{record("exposure")},
+			wantState:    StateOpen,
+			wantCounts:   [6]int{0, 0, 1, 0, 0, 1},
+			wantDedupKey: "exposure",
+		},
+		{
+			name:         "new",
+			baseline:     map[string]Entry{},
+			current:      []Record{record("exposure")},
+			wantState:    StateNew,
+			wantCounts:   [6]int{1, 0, 0, 0, 0, 0},
+			wantDedupKey: "exposure",
+		},
+		{
+			name: "regression takes precedence over movement",
+			baseline: map[string]Entry{
+				"exposure": baselineEntry(record("exposure"), StateFixed),
+			},
+			current: []Record{func() Record {
+				moved := record("exposure")
+				moved.Tier = "P1"
+				moved.Score++
+
+				return moved
+			}()},
+			wantState:    StateRegression,
+			wantCounts:   [6]int{0, 0, 0, 1, 0, 0},
+			wantDedupKey: "exposure",
+		},
+		{
+			name: "fixed",
+			baseline: map[string]Entry{
+				"exposure": baselineEntry(record("exposure"), StateOpen),
+			},
+			wantState:    StateFixed,
+			wantCounts:   [6]int{0, 0, 0, 0, 1, 0},
+			wantDedupKey: "exposure",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			result := Diff(&Baseline{ScannedAt: firstScan, Entries: testCase.baseline},
+				testCase.current, secondScan)
+			entry, ok := entryFor(result, testCase.wantDedupKey)
+			if !ok {
+				t.Fatalf("no lifecycle entry for %q", testCase.wantDedupKey)
+			}
+			if entry.State != testCase.wantState {
+				t.Errorf("state = %q, want %q", entry.State, testCase.wantState)
+			}
+
+			gotCounts := [6]int{
+				result.Summary.New,
+				result.Summary.Changed,
+				result.Summary.Open,
+				result.Summary.Regression,
+				result.Summary.Fixed,
+				result.Summary.Unchanged,
+			}
+			if gotCounts != testCase.wantCounts {
+				t.Errorf("counts = %v, want %v", gotCounts, testCase.wantCounts)
+			}
+		})
+	}
+}
+
+func baselineEntry(record Record, state State) Entry {
+	return Entry{
+		Record:    record,
+		State:     state,
+		FirstSeen: firstScan,
+		LastSeen:  firstScan,
+		TimesSeen: 1,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/graph"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/lifecycle"
+	"github.com/MatrixSec-Labs/surfacematrix/internal/prioritize"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scan"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/scope"
 	"github.com/MatrixSec-Labs/surfacematrix/internal/serve"
@@ -28,12 +31,19 @@ type fakeQueue struct {
 	// patches records every lifecycle move, so a test can see the sequence
 	// rather than just the end state.
 	patches   []string
+	creates   []store.ScanJobCreate
 	listErr   error
+	createErr error
 	patchErrs map[string]error
+	now       func() time.Time
 }
 
 func newQueue(targets ...string) *fakeQueue {
-	queue := &fakeQueue{jobs: map[string]*store.ScanJob{}, patchErrs: map[string]error{}}
+	queue := &fakeQueue{
+		jobs:      map[string]*store.ScanJob{},
+		patchErrs: map[string]error{},
+		now:       time.Now,
+	}
 	for index, target := range targets {
 		id := string(rune('a' + index))
 		queue.jobs[id] = &store.ScanJob{
@@ -45,6 +55,34 @@ func newQueue(targets ...string) *fakeQueue {
 	}
 
 	return queue
+}
+
+func (queue *fakeQueue) CreateScanJob(
+	_ context.Context,
+	create store.ScanJobCreate,
+) (store.ScanJob, error) {
+	queue.mutex.Lock()
+	defer queue.mutex.Unlock()
+
+	if queue.createErr != nil {
+		return store.ScanJob{}, queue.createErr
+	}
+
+	id := fmt.Sprintf("created-%d", len(queue.creates)+1)
+	job := &store.ScanJob{
+		ID:        id,
+		Target:    create.Target,
+		Engines:   append([]string(nil), create.Engines...),
+		Schedule:  create.Schedule,
+		Scope:     append([]string(nil), create.Scope...),
+		Status:    store.ScanJobPending,
+		CreatedAt: queue.now(),
+	}
+	queue.jobs[id] = job
+	queue.order = append(queue.order, id)
+	queue.creates = append(queue.creates, create)
+
+	return *job, nil
 }
 
 func (queue *fakeQueue) ListScanJobs(
@@ -101,6 +139,14 @@ func (queue *fakeQueue) PatchScanJob(
 	}
 
 	job.Status = status
+	now := queue.now()
+	if status == store.ScanJobRunning {
+		job.StartedAt = &now
+		job.ClaimedAt = &now
+	}
+	if status == store.ScanJobCompleted || status == store.ScanJobFailed {
+		job.FinishedAt = &now
+	}
 	if stats != nil {
 		job.Stats = stats
 	}
@@ -516,13 +562,30 @@ func TestFailedScanIsReportedWithItsStats(t *testing.T) {
 // TestStatsDescribeTheScan gives a requester the numbers without making them
 // re-read the whole result.
 func TestStatsDescribeTheScan(t *testing.T) {
+	started := time.Date(2026, time.July, 11, 12, 0, 0, 0, time.UTC)
 	queue := newQueue("acme.test")
 	scanner := &recordingScanner{result: scan.Result{
 		Assets: []graph.AssetRecord{
 			{Asset: graph.Asset{Value: "acme.test"}},
 			{Asset: graph.Asset{Value: "api.acme.test"}},
 		},
+		Findings: []scan.ScannedFinding{
+			{Risk: prioritize.RiskScore{Tier: prioritize.TierP1}},
+			{Risk: prioritize.RiskScore{Tier: prioritize.TierP2}},
+			{Risk: prioritize.RiskScore{Tier: prioritize.TierP2}},
+		},
 		OutOfScope: []scan.OutOfScopeAsset{{Value: "partner.example", Reason: "not covered"}},
+		Changes: lifecycle.Summary{
+			New: 2, Changed: 3, Fixed: 2, Regression: 1, Unchanged: 4,
+		},
+		Fixed: []lifecycle.Entry{
+			{FirstSeen: started.Add(-10 * 24 * time.Hour), FixedAt: started},
+			{FirstSeen: started.Add(-9 * 24 * time.Hour), FixedAt: started},
+			// Remembered fixed entries remain in Result.Fixed but must not
+			// distort the age of exposures resolved by this run.
+			{FirstSeen: started.Add(-100 * 24 * time.Hour), FixedAt: started.Add(-24 * time.Hour)},
+		},
+		StartedAt: started,
 	}}
 	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner})
 
@@ -537,6 +600,191 @@ func TestStatsDescribeTheScan(t *testing.T) {
 	if stats["out_of_scope"] != 1 {
 		t.Errorf("out_of_scope = %v, want 1: the requester should see the boundary held",
 			stats["out_of_scope"])
+	}
+	byTier, ok := stats["findings_by_tier"].(map[string]int)
+	if !ok || byTier["P1"] != 1 || byTier["P2"] != 2 {
+		t.Errorf("findings_by_tier = %v, want P1=1 and P2=2", stats["findings_by_tier"])
+	}
+	for name, want := range map[string]int{
+		"new": 2, "changed": 3, "resolved": 2, "regression": 1, "unchanged": 4,
+	} {
+		if stats[name] != want {
+			t.Errorf("%s = %v, want %d", name, stats[name], want)
+		}
+	}
+	if stats["resolved_age_days_mean"] != 9.5 {
+		t.Errorf("resolved_age_days_mean = %v, want 9.5", stats["resolved_age_days_mean"])
+	}
+}
+
+func TestStatsOmitResolvedAgeWhenNothingWasResolved(t *testing.T) {
+	queue := newQueue("acme.test")
+	worker := newWorker(t, serve.Options{
+		Queue: queue,
+		Scanner: &recordingScanner{result: scan.Result{
+			Changes: lifecycle.Summary{Unchanged: 1},
+		}},
+	})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if _, present := queue.stats("a")["resolved_age_days_mean"]; present {
+		t.Errorf("stats = %v, want resolved age omitted", queue.stats("a"))
+	}
+}
+
+func TestRecurringJobsAcceptOnlyOwnedScheduleForms(t *testing.T) {
+	testCases := []struct {
+		name     string
+		schedule string
+		failure  error
+		status   string
+	}{
+		{name: "Go duration after completion", schedule: "24h", status: store.ScanJobCompleted},
+		{
+			name: "at every after failure", schedule: "@every 30m",
+			failure: errors.New("engine stopped"), status: store.ScanJobFailed,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			now := time.Date(2026, time.August, 6, 12, 0, 0, 0, time.UTC)
+			queue := newQueue("acme.test")
+			queue.now = func() time.Time { return now }
+			queue.jobs["a"].Engines = []string{"nuclei"}
+			queue.jobs["a"].Scope = []string{"*.acme.test", "!admin.acme.test"}
+			queue.jobs["a"].Schedule = &testCase.schedule
+			scanner := &recordingScanner{err: testCase.failure}
+			worker := newWorker(t, serve.Options{
+				Queue: queue, Scanner: scanner, Now: func() time.Time { return now },
+			})
+
+			worked, err := worker.RunOnce(context.Background())
+			if err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			if worked != 1 || queue.status("a") != testCase.status {
+				t.Fatalf("worked/status = %d/%s, want 1/%s",
+					worked, queue.status("a"), testCase.status)
+			}
+			if len(queue.creates) != 1 {
+				t.Fatalf("created jobs = %d, want one", len(queue.creates))
+			}
+			created := queue.creates[0]
+			if created.Target != "acme.test" || strings.Join(created.Engines, ",") != "nuclei" ||
+				created.Schedule == nil || *created.Schedule != testCase.schedule ||
+				strings.Join(created.Scope, ",") != "*.acme.test,!admin.acme.test" {
+				t.Errorf("created job = %+v, want the source request copied", created)
+			}
+		})
+	}
+}
+
+func TestInvalidSchedulesAreLoggedAndScannedNormally(t *testing.T) {
+	for _, schedule := range []string{"0 * * * *", "@daily", "59s", "@every 30s", "@every  24h"} {
+		t.Run(schedule, func(t *testing.T) {
+			queue := newQueue("acme.test")
+			queue.jobs["a"].Schedule = &schedule
+			log := &bytes.Buffer{}
+			scanner := &recordingScanner{}
+			worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner, Log: log})
+
+			worked, err := worker.RunOnce(context.Background())
+			if err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			if worked != 1 || len(scanner.targets) != 1 {
+				t.Errorf("worked/scans = %d/%d, want 1/1", worked, len(scanner.targets))
+			}
+			if len(queue.creates) != 0 {
+				t.Errorf("created jobs = %d, want no recurrence for an invalid schedule",
+					len(queue.creates))
+			}
+			if count := strings.Count(log.String(), "schedule ignored"); count != 1 {
+				t.Errorf("log = %q, want one ignored-schedule message", log.String())
+			}
+		})
+	}
+}
+
+func TestScheduledJobIsLeftPendingUntilDue(t *testing.T) {
+	testCases := []struct {
+		name       string
+		finishedAt time.Time
+		wantWorked int
+	}{
+		{
+			name:       "not due",
+			finishedAt: time.Date(2026, time.August, 6, 11, 30, 0, 0, time.UTC),
+		},
+		{
+			name:       "due at the interval",
+			finishedAt: time.Date(2026, time.August, 6, 11, 0, 0, 0, time.UTC),
+			wantWorked: 1,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			now := time.Date(2026, time.August, 6, 12, 0, 0, 0, time.UTC)
+			schedule := "1h"
+			queue := newQueue("acme.test")
+			queue.now = func() time.Time { return now }
+			queue.jobs["a"].Schedule = &schedule
+			queue.jobs["history"] = &store.ScanJob{
+				ID: "history", Target: "acme.test", Schedule: &schedule,
+				Status: store.ScanJobCompleted, FinishedAt: &testCase.finishedAt,
+			}
+			queue.order = append(queue.order, "history")
+			scanner := &recordingScanner{}
+			worker := newWorker(t, serve.Options{
+				Queue: queue, Scanner: scanner, Now: func() time.Time { return now },
+			})
+
+			worked, err := worker.RunOnce(context.Background())
+			if err != nil {
+				t.Fatalf("run once: %v", err)
+			}
+			if worked != testCase.wantWorked {
+				t.Errorf("worked = %d, want %d", worked, testCase.wantWorked)
+			}
+			if testCase.wantWorked == 0 {
+				if queue.status("a") != store.ScanJobPending || len(queue.patches) != 0 {
+					t.Errorf("pending job was touched: status %s, patches %v",
+						queue.status("a"), queue.patches)
+				}
+			}
+		})
+	}
+}
+
+func TestRecurringJobDoesNotPileUpBehindExistingWork(t *testing.T) {
+	now := time.Date(2026, time.August, 6, 12, 0, 0, 0, time.UTC)
+	schedule := "1h"
+	queue := newQueue("acme.test", "acme.test")
+	queue.now = func() time.Time { return now }
+	queue.jobs["a"].Schedule = &schedule
+	queue.jobs["b"].Schedule = &schedule
+	scanner := &recordingScanner{}
+	worker := newWorker(t, serve.Options{
+		Queue: queue, Scanner: scanner, Now: func() time.Time { return now },
+	})
+
+	worked, err := worker.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run once: %v", err)
+	}
+	if worked != 1 || len(scanner.targets) != 1 {
+		t.Errorf("worked/scans = %d/%d, want one run", worked, len(scanner.targets))
+	}
+	if len(queue.creates) != 0 {
+		t.Errorf("created jobs = %d, want the existing pending job to be the next run",
+			len(queue.creates))
+	}
+	if queue.status("b") != store.ScanJobPending {
+		t.Errorf("next job status = %s, want it left pending until due", queue.status("b"))
 	}
 }
 
@@ -647,6 +895,178 @@ func (scanner *pipelineScanner) Scan(
 	})
 
 	return pipeline.Run(ctx, []string{target})
+}
+
+// persistentFindingRunner drives one deterministic finding through the real
+// pipeline, without binaries or network access.
+type persistentFindingRunner struct {
+	severity string
+}
+
+func (runner persistentFindingRunner) Run(
+	_ context.Context,
+	_ []string,
+	engines []discovery.Engine,
+	_ map[string]discovery.EngineConfig,
+) (discovery.RunSummary, error) {
+	severity := runner.severity
+	if severity == "" {
+		severity = "high"
+	}
+	engine := engines[0]
+	output := discovery.Output{}
+	switch engine.Name() {
+	case "subfinder":
+		output.Assets = []graph.Asset{{Value: "api.acme.test"}}
+	case "naabu":
+		output.Services = []graph.Service{{
+			AssetValue: "api.acme.test", Protocol: "tcp", Port: 443,
+		}}
+	case "httpx":
+		output.Services = []graph.Service{{
+			AssetValue: "api.acme.test", Protocol: "tcp", Port: 443,
+			HTTP: &graph.HTTPInfo{Scheme: "https", URL: "https://api.acme.test"},
+		}}
+	case "nuclei":
+		output.Findings = []graph.Finding{{
+			AssetValue: "api.acme.test", Kind: graph.FindingKindMisconfig,
+			Template: "exposed-panel", Port: 443, Title: "Exposed admin panel",
+			Severity: severity, SourceEngine: "nuclei",
+		}}
+	}
+
+	return discovery.RunSummary{
+		Output: output,
+		Engines: []discovery.EngineReport{{
+			Name: engine.Name(), Binary: engine.BinaryName(), Status: discovery.EngineStatusOK,
+		}},
+	}, nil
+}
+
+type persistentScanner struct {
+	backend    *store.Memory
+	clock      *scanClock
+	firstAt    time.Time
+	severities []string
+	results    []scan.Result
+}
+
+type scanClock struct {
+	at time.Time
+}
+
+func (clock *scanClock) now() time.Time {
+	return clock.at
+}
+
+func (scanner *persistentScanner) Scan(
+	ctx context.Context,
+	target string,
+	authorised *scope.Scope,
+) (scan.Result, error) {
+	scanner.clock.at = scanner.firstAt.Add(time.Duration(len(scanner.results)) * 24 * time.Hour)
+	severity := "high"
+	if len(scanner.results) < len(scanner.severities) {
+		severity = scanner.severities[len(scanner.results)]
+	}
+	pipeline := scan.New(scan.Options{
+		Engines: scan.EngineSet{
+			Subfinder: fakeEngine{name: "subfinder"},
+			DNSEnum:   fakeEngine{name: "dnsenum"},
+			DNSX:      fakeEngine{name: "dnsx"},
+			Naabu:     fakeEngine{name: "naabu"},
+			HTTPX:     fakeEngine{name: "httpx"},
+			Nuclei:    fakeEngine{name: "nuclei"},
+		},
+		Runner: persistentFindingRunner{severity: severity},
+		Scope:  authorised,
+		Store:  scanner.backend,
+		Now:    scanner.clock.now,
+	})
+
+	result, err := pipeline.Run(ctx, []string{target})
+	scanner.results = append(scanner.results, result)
+
+	return result, err
+}
+
+func TestCompletedJobStatsCarryLifecycleChanges(t *testing.T) {
+	firstAt := time.Date(2026, time.August, 6, 9, 0, 0, 0, time.UTC)
+	clock := &scanClock{at: firstAt}
+	backend := store.NewMemory(store.MemoryConfig{Now: clock.now})
+	scanner := &persistentScanner{
+		backend: backend, clock: clock, firstAt: firstAt,
+		severities: []string{"low", "critical"},
+	}
+	queue := newQueue("acme.test", "acme.test")
+	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner})
+
+	worked, err := worker.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("run jobs: %v", err)
+	}
+	if worked != 2 || queue.status("b") != store.ScanJobCompleted {
+		t.Fatalf("worked/status = %d/%s, want 2/completed", worked, queue.status("b"))
+	}
+
+	stats := queue.stats("b")
+	for name, want := range map[string]int{"new": 0, "changed": 1, "resolved": 0} {
+		if stats[name] != want {
+			t.Errorf("%s = %v, want %d; stats = %v", name, stats[name], want, stats)
+		}
+	}
+}
+
+// TestStaleLeaseReclaimRerunsSafely simulates a worker persisting a complete
+// scan and then losing its terminal PATCH. Once the runtime expires the lease
+// and offers the job again, work starts from the beginning and store upserts
+// keep the result idempotent; there is deliberately no mid-scan resume.
+func TestStaleLeaseReclaimRerunsSafely(t *testing.T) {
+	firstAt := time.Date(2026, time.August, 6, 9, 0, 0, 0, time.UTC)
+	clock := &scanClock{at: firstAt}
+	backend := store.NewMemory(store.MemoryConfig{Now: clock.now})
+	scanner := &persistentScanner{backend: backend, clock: clock, firstAt: firstAt}
+	queue := newQueue("acme.test")
+	queue.patchErrs["a:"+store.ScanJobCompleted] = errors.New("terminal PATCH lost")
+	worker := newWorker(t, serve.Options{Queue: queue, Scanner: scanner})
+
+	worked, err := worker.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	if worked != 1 || queue.status("a") != store.ScanJobRunning {
+		t.Fatalf("first worked/status = %d/%s, want 1/running", worked, queue.status("a"))
+	}
+
+	// The runtime's stale-lease recovery makes the same job claimable again.
+	queue.mutex.Lock()
+	queue.jobs["a"].Status = store.ScanJobPending
+	delete(queue.patchErrs, "a:"+store.ScanJobCompleted)
+	queue.mutex.Unlock()
+
+	worked, err = worker.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("reclaimed run: %v", err)
+	}
+	if worked != 1 || queue.status("a") != store.ScanJobCompleted {
+		t.Fatalf("second worked/status = %d/%s, want 1/completed", worked, queue.status("a"))
+	}
+	if len(scanner.results) != 2 {
+		t.Fatalf("scan runs = %d, want the job rerun from the start", len(scanner.results))
+	}
+	second := scanner.results[1]
+	if second.Changes.New != 0 || second.Changes.Unchanged != 1 ||
+		second.Findings[0].Lifecycle.State != lifecycle.StateOpen {
+		t.Errorf("second result = %+v, want the persisted exposure unchanged", second.Changes)
+	}
+
+	page, err := backend.ListFindings(context.Background(), store.FindingFilter{})
+	if err != nil {
+		t.Fatalf("list findings: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Errorf("stored findings = %d, want no duplicate after reclaim", len(page.Items))
+	}
 }
 
 // TestOutOfScopeAssetsAreNeverProbedInServeMode is the same security gate the

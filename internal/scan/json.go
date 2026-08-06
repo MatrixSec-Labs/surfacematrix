@@ -69,6 +69,7 @@ type jsonChanges struct {
 	BaselineAt  string `json:"baseline_at"`
 	New         int    `json:"new"`
 	Open        int    `json:"open"`
+	Changed     int    `json:"changed"`
 	Regression  int    `json:"regression"`
 	Fixed       int    `json:"fixed"`
 	StillFixed  int    `json:"still_fixed"`
@@ -654,6 +655,7 @@ func newJSONChanges(summary lifecycle.Summary) jsonChanges {
 		BaselineAt:  formatTime(summary.BaselineAt),
 		New:         summary.New,
 		Open:        summary.Open,
+		Changed:     summary.Changed,
 		Regression:  summary.Regression,
 		Fixed:       summary.Fixed,
 		StillFixed:  summary.StillFixed,
