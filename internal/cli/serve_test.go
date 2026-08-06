@@ -20,6 +20,23 @@ type queueBackend struct {
 	patches []string
 }
 
+func (backend *queueBackend) CreateScanJob(
+	_ context.Context,
+	create store.ScanJobCreate,
+) (store.ScanJob, error) {
+	job := store.ScanJob{
+		ID:       "created-job",
+		Target:   create.Target,
+		Engines:  append([]string(nil), create.Engines...),
+		Schedule: create.Schedule,
+		Scope:    append([]string(nil), create.Scope...),
+		Status:   store.ScanJobPending,
+	}
+	backend.jobs = append(backend.jobs, job)
+
+	return job, nil
+}
+
 func (backend *queueBackend) ListScanJobs(
 	_ context.Context,
 	filter store.ScanJobFilter,

@@ -387,9 +387,10 @@ func writeChangeSection(writer io.Writer, result Result, _ Summary) error {
 	}
 
 	title := fmt.Sprintf(
-		"CHANGES SINCE %s (new %d, regression %d, fixed %d, open %d)",
+		"CHANGES SINCE %s (new %d, changed %d, regression %d, fixed %d, open %d)",
 		formatTime(result.Changes.BaselineAt),
 		result.Changes.New,
+		result.Changes.Changed,
 		result.Changes.Regression,
 		result.Changes.Fixed,
 		result.Changes.Open,
@@ -398,7 +399,8 @@ func writeChangeSection(writer io.Writer, result Result, _ Summary) error {
 	rows := make([][]string, 0, len(result.Findings)+len(result.Fixed))
 	for _, scored := range result.Findings {
 		state := scored.Lifecycle.State
-		if state != lifecycle.StateNew && state != lifecycle.StateRegression {
+		if state != lifecycle.StateNew && state != lifecycle.StateChanged &&
+			state != lifecycle.StateRegression {
 			continue
 		}
 

@@ -474,9 +474,10 @@ const (
 
 // ScanJob is a scan somebody asked for, waiting to be run.
 type ScanJob struct {
-	ID      string
-	Target  string
-	Engines []string
+	ID       string
+	Target   string
+	Engines  []string
+	Schedule *string
 	// Scope is the job's own authorisation boundary, in surfacematrix scope
 	// syntax.
 	Scope      []string
@@ -488,6 +489,15 @@ type ScanJob struct {
 	// using it so this mirror does not invent a different job.
 	ClaimedAt *time.Time
 	CreatedAt time.Time
+}
+
+// ScanJobCreate is the queue-owned part of a new scan. The runtime assigns
+// its identity, timestamps and initial pending status.
+type ScanJobCreate struct {
+	Target   string
+	Engines  []string
+	Schedule *string
+	Scope    []string
 }
 
 // ScanJobFilter selects jobs to list.
@@ -511,6 +521,8 @@ type ScanJobPage struct {
 // line is exactly that — and nothing about running standalone should require
 // implementing a queue.
 type JobQueue interface {
+	// CreateScanJob adds a pending job to the queue.
+	CreateScanJob(ctx context.Context, create ScanJobCreate) (ScanJob, error)
 	// ListScanJobs returns jobs matching a filter.
 	ListScanJobs(ctx context.Context, filter ScanJobFilter) (ScanJobPage, error)
 	// PatchScanJob advances a job's lifecycle.

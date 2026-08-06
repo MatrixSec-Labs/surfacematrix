@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package lifecycle tracks an exposure across rescans: whether it is new,
-// still open, back after being fixed, or gone.
+// still open, changed, back after being fixed, or gone.
 //
 // Alignment is by the contract dedup_key and nothing else. That makes the
 // comparison stable across engines and scan orders, and it makes one rule
@@ -24,8 +24,11 @@ const (
 	StateUnknown State = ""
 	// StateNew means the exposure was not in the baseline.
 	StateNew State = "new"
-	// StateOpen means the exposure was in the baseline and is still present.
+	// StateOpen means the exposure was in the baseline, is still present, and
+	// has the same posture detail.
 	StateOpen State = "open"
+	// StateChanged means the exposure is still present but its posture moved.
+	StateChanged State = "changed"
 	// StateRegression means the exposure was fixed and has come back.
 	StateRegression State = "regression"
 	// StateFixed means the baseline had it and this scan did not find it.
@@ -69,6 +72,7 @@ type Baseline struct {
 type Summary struct {
 	New         int
 	Open        int
+	Changed     int
 	Regression  int
 	Fixed       int
 	StillFixed  int
@@ -124,6 +128,8 @@ func Diff(baseline *Baseline, current []Record, now time.Time) Result {
 		switch result.Current[index].State {
 		case StateNew:
 			result.Summary.New++
+		case StateChanged:
+			result.Summary.Changed++
 		case StateRegression:
 			result.Summary.Regression++
 		default:
@@ -169,9 +175,16 @@ func advance(previous Entry, record Record, now time.Time) Entry {
 		}
 	}
 
+	state := StateOpen
+	// Record has no verification verdict today, so posture movement can only
+	// be compared through the tier and score the baseline carries.
+	if previous.Record.Tier != record.Tier || previous.Record.Score != record.Score {
+		state = StateChanged
+	}
+
 	entry := Entry{
 		Record:      record,
-		State:       StateOpen,
+		State:       state,
 		FirstSeen:   previous.FirstSeen,
 		LastSeen:    now,
 		TimesSeen:   previous.TimesSeen + 1,

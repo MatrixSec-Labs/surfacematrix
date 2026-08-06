@@ -13,6 +13,24 @@ import (
 
 var _ store.JobQueue = (*Store)(nil)
 
+// CreateScanJob adds a pending job through the sdk-owned wire contract.
+func (backend *Store) CreateScanJob(
+	ctx context.Context,
+	create store.ScanJobCreate,
+) (store.ScanJob, error) {
+	job, err := backend.client.CreateScanJob(ctx, data.ScanJobCreate{
+		Target:   create.Target,
+		Engines:  append([]string(nil), create.Engines...),
+		Schedule: create.Schedule,
+		Scope:    append([]string(nil), create.Scope...),
+	})
+	if err != nil {
+		return store.ScanJob{}, mapError("create scan job", err)
+	}
+
+	return scanJobFrom(*job), nil
+}
+
 // ListScanJobs returns one page of scan jobs.
 func (backend *Store) ListScanJobs(
 	ctx context.Context,
@@ -69,6 +87,7 @@ func scanJobFrom(job data.ScanJob) store.ScanJob {
 		ID:         job.ID,
 		Target:     job.Target,
 		Engines:    append([]string(nil), job.Engines...),
+		Schedule:   job.Schedule,
 		Scope:      append([]string(nil), job.Scope...),
 		Status:     job.Status,
 		Stats:      nonNilAttributes(job.Stats),

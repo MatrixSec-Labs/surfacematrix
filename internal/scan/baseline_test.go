@@ -21,6 +21,7 @@ type findingFixture struct {
 	template string
 	port     uint16
 	title    string
+	severity string
 }
 
 // scanInto runs the golden path against a store, which is how a rescan is
@@ -38,13 +39,17 @@ func scanInto(
 
 	findings := make([]graph.Finding, 0, len(fixtures))
 	for _, fixture := range fixtures {
+		severity := fixture.severity
+		if severity == "" {
+			severity = "high"
+		}
 		findings = append(findings, graph.Finding{
 			AssetValue:   "api.example.com",
 			Kind:         graph.FindingKindMisconfig,
 			Template:     fixture.template,
 			Port:         fixture.port,
 			Title:        fixture.title,
-			Severity:     "high",
+			Severity:     severity,
 			SourceEngine: "nuclei",
 		})
 	}
@@ -197,6 +202,85 @@ func TestRescanLifecycleAcrossScansSharingAStore(t *testing.T) {
 	// without any file carrying it.
 	if !returned.FirstSeen.Equal(scanOne) {
 		t.Errorf("first seen = %v, want the first scan %v", returned.FirstSeen, scanOne)
+	}
+}
+
+func TestRerunningTheSameJobIsIdempotent(t *testing.T) {
+	clock := &scanClock{}
+	backend := sharedStore(clock)
+	fixture := findingFixture{
+		template: "exposed-panel", port: 443, title: "Exposed admin panel",
+	}
+
+	first := scanInto(t, backend, clock, scanOne, fixture)
+	second := scanInto(t, backend, clock, scanTwo, fixture)
+
+	if len(first.Findings) != 1 || len(second.Findings) != 1 {
+		t.Fatalf("findings per run = %d/%d, want one each", len(first.Findings), len(second.Findings))
+	}
+	if second.Changes.New != 0 || second.Changes.Changed != 0 ||
+		second.Changes.Open != 1 || second.Changes.Unchanged != 1 {
+		t.Errorf("second changes = %+v, want one unchanged exposure", second.Changes)
+	}
+	if second.Findings[0].Lifecycle.State != lifecycle.StateOpen {
+		t.Errorf("second state = %q, want open/unchanged",
+			second.Findings[0].Lifecycle.State)
+	}
+
+	page, err := backend.ListFindings(context.Background(), store.FindingFilter{})
+	if err != nil {
+		t.Fatalf("list stored findings: %v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("stored findings = %d, want one deduplicated exposure", len(page.Items))
+	}
+}
+
+func TestPostureMovementAppearsInScanOutputs(t *testing.T) {
+	clock := &scanClock{}
+	backend := sharedStore(clock)
+	first := findingFixture{
+		template: "exposed-panel", port: 443, title: "Exposed admin panel", severity: "low",
+	}
+	moved := first
+	moved.severity = "critical"
+
+	scanInto(t, backend, clock, scanOne, first)
+	second := scanInto(t, backend, clock, scanTwo, moved)
+	if second.Changes.Changed != 1 || second.Changes.Open != 0 {
+		t.Fatalf("changes = %+v, want one changed exposure", second.Changes)
+	}
+	if second.Findings[0].Lifecycle.State != lifecycle.StateChanged {
+		t.Fatalf("state = %q, want changed", second.Findings[0].Lifecycle.State)
+	}
+
+	var document bytes.Buffer
+	if err := WriteJSON(&document, second); err != nil {
+		t.Fatalf("write JSON: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(document.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	changes, _ := decoded["changes"].(map[string]any)
+	if changes["changed"] != float64(1) {
+		t.Errorf("JSON changes = %v, want changed=1", changes)
+	}
+
+	var table bytes.Buffer
+	if err := WriteTable(&table, second); err != nil {
+		t.Fatalf("write table: %v", err)
+	}
+	rendered := table.String()
+	start := strings.Index(rendered, "CHANGES SINCE")
+	if start < 0 {
+		t.Fatalf("table has no CHANGES section:\n%s", rendered)
+	}
+	changeSection := rendered[start:]
+	for _, want := range []string{"changed 1", "changed", "Exposed admin panel"} {
+		if !strings.Contains(changeSection, want) {
+			t.Errorf("CHANGES section is missing %q:\n%s", want, changeSection)
+		}
 	}
 }
 
@@ -415,6 +499,7 @@ func TestJSONDocumentCarriesLifecycle(t *testing.T) {
 	second := scanInto(t, backend, clock, scanTwo,
 		findingFixture{template: "default-creds", port: 443, title: "Default credentials"},
 	)
+	second.Changes.Changed = 2
 
 	var buffer bytes.Buffer
 	if err := WriteJSON(&buffer, second); err != nil {
@@ -427,7 +512,8 @@ func TestJSONDocumentCarriesLifecycle(t *testing.T) {
 	}
 
 	changes, _ := document["changes"].(map[string]any)
-	if changes["has_baseline"] != true || changes["new"] != float64(1) || changes["fixed"] != float64(1) {
+	if changes["has_baseline"] != true || changes["new"] != float64(1) ||
+		changes["changed"] != float64(2) || changes["fixed"] != float64(1) {
 		t.Errorf("changes = %v, want the comparison reported", changes)
 	}
 	if changes["baseline_at"] == "" {
@@ -491,6 +577,24 @@ func TestTableReportsChangesOnlyWithBaseline(t *testing.T) {
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("table is missing %q:\n%s", want, rendered)
+		}
+	}
+
+	changed := second
+	changed.Fixed = nil
+	changed.Changes = lifecycle.Summary{
+		HasBaseline: true,
+		BaselineAt:  scanOne,
+		Changed:     1,
+	}
+	changed.Findings[0].Lifecycle.State = lifecycle.StateChanged
+	var withChanged bytes.Buffer
+	if err := WriteTable(&withChanged, changed); err != nil {
+		t.Fatalf("write changed table: %v", err)
+	}
+	for _, want := range []string{"changed 1", "changed", "Default credentials"} {
+		if !strings.Contains(withChanged.String(), want) {
+			t.Errorf("changed table is missing %q:\n%s", want, withChanged.String())
 		}
 	}
 }

@@ -4,6 +4,7 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -484,18 +485,21 @@ func TestCountersCrossTheAdapter(t *testing.T) {
 // different authorisation boundary or lease history from the runtime.
 func TestScanJobScopeAndClaimCrossTheAdapter(t *testing.T) {
 	claimedAt := time.Date(2026, time.August, 5, 13, 30, 0, 0, time.UTC)
+	schedule := "24h"
 	testCases := []struct {
 		name          string
 		fields        string
 		wantScope     []string
 		wantClaimedAt *time.Time
+		wantSchedule  *string
 	}{
 		{
 			name: "scope and claim arrive",
 			fields: `,"scope":["*.acme.test","!admin.acme.test"],` +
-				`"claimed_at":"2026-08-05T13:30:00Z"`,
+				`"claimed_at":"2026-08-05T13:30:00Z","schedule":"24h"`,
 			wantScope:     []string{"*.acme.test", "!admin.acme.test"},
 			wantClaimedAt: &claimedAt,
+			wantSchedule:  &schedule,
 		},
 		{
 			name:   "an older job has neither",
@@ -544,6 +548,14 @@ func TestScanJobScopeAndClaimCrossTheAdapter(t *testing.T) {
 				t.Errorf("scope = %v, want nil", job.Scope)
 			}
 			switch {
+			case testCase.wantSchedule == nil && job.Schedule != nil:
+				t.Errorf("schedule = %q, want nil", *job.Schedule)
+			case testCase.wantSchedule != nil && job.Schedule == nil:
+				t.Errorf("schedule is nil, want %q", *testCase.wantSchedule)
+			case testCase.wantSchedule != nil && *job.Schedule != *testCase.wantSchedule:
+				t.Errorf("schedule = %q, want %q", *job.Schedule, *testCase.wantSchedule)
+			}
+			switch {
 			case testCase.wantClaimedAt == nil && job.ClaimedAt != nil:
 				t.Errorf("claimed_at = %s, want nil", job.ClaimedAt)
 			case testCase.wantClaimedAt != nil && job.ClaimedAt == nil:
@@ -552,6 +564,57 @@ func TestScanJobScopeAndClaimCrossTheAdapter(t *testing.T) {
 				t.Errorf("claimed_at = %s, want %s", job.ClaimedAt, testCase.wantClaimedAt)
 			}
 		})
+	}
+}
+
+func TestCreateScanJobCrossesTheSDKAdapter(t *testing.T) {
+	type requestBody struct {
+		Target   string   `json:"target"`
+		Engines  []string `json:"engines"`
+		Schedule *string  `json:"schedule"`
+		Scope    []string `json:"scope"`
+	}
+
+	var received requestBody
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost || request.URL.Path != "/v1/data/scan-jobs" {
+			t.Errorf("request = %s %s, want POST /v1/data/scan-jobs",
+				request.Method, request.URL.Path)
+		}
+		if err := json.NewDecoder(request.Body).Decode(&received); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = writer.Write([]byte(`{
+			"id":"next-job","target":"acme.test","engines":["nuclei"],
+			"schedule":"@every 24h","scope":["*.acme.test"],"status":"pending",
+			"stats":{},"created_at":"2026-08-06T12:00:00Z"
+		}`))
+	}))
+	t.Cleanup(server.Close)
+
+	backend, err := runtime.New(runtime.Config{BaseURL: server.URL, HTTPClient: server.Client()})
+	if err != nil {
+		t.Fatalf("build runtime store: %v", err)
+	}
+	schedule := "@every 24h"
+	job, err := backend.CreateScanJob(context.Background(), store.ScanJobCreate{
+		Target:   "acme.test",
+		Engines:  []string{"nuclei"},
+		Schedule: &schedule,
+		Scope:    []string{"*.acme.test"},
+	})
+	if err != nil {
+		t.Fatalf("create scan job: %v", err)
+	}
+	if received.Target != "acme.test" || strings.Join(received.Engines, ",") != "nuclei" ||
+		received.Schedule == nil || *received.Schedule != schedule ||
+		strings.Join(received.Scope, ",") != "*.acme.test" {
+		t.Errorf("request = %+v, want all recurrence fields", received)
+	}
+	if job.ID != "next-job" || job.Status != store.ScanJobPending ||
+		job.Schedule == nil || *job.Schedule != schedule {
+		t.Errorf("created job = %+v, want the sdk response converted", job)
 	}
 }
 

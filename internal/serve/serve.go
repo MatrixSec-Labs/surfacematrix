@@ -23,6 +23,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strings"
 	"time"
 
 	"github.com/MatrixSec-Labs/surfacematrix/internal/discovery/target"
@@ -74,6 +76,10 @@ type Worker struct {
 
 // DefaultInterval is how long an idle worker waits before asking again.
 const DefaultInterval = 15 * time.Second
+
+// minimumScheduleInterval keeps an accidental recurrence from turning the
+// queue into a tight scan loop.
+const minimumScheduleInterval = time.Minute
 
 // New builds a worker.
 func New(options Options) (*Worker, error) {
@@ -158,16 +164,40 @@ func (worker *Worker) RunOnce(ctx context.Context) (int, error) {
 // handle runs one job, and reports whether this worker was the one that ran
 // it.
 func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
+	var scheduleInterval time.Duration
+	var ignoredSchedule error
+	if job.Schedule != nil {
+		parsed, err := parseSchedule(*job.Schedule)
+		if err != nil {
+			ignoredSchedule = err
+		} else {
+			scheduleInterval = parsed
+			due, err := worker.scheduleDue(ctx, job, scheduleInterval)
+			if err != nil {
+				worker.logf("job %s schedule could not be checked: %v", job.ID, err)
+
+				return false
+			}
+			if !due {
+				return false
+			}
+		}
+	}
+
 	authorised, refusal := worker.scopeFor(job)
 	if refusal != "" {
 		// Refused before the claim, so the job is not left running by a
 		// worker that was never going to scan it.
 		worker.logf("job %s refused: %s", job.ID, refusal)
-		worker.fail(ctx, job, map[string]any{"error": refusal})
+		if worker.fail(ctx, job, map[string]any{"error": refusal}) {
+			if ignoredSchedule != nil {
+				worker.logf("job %s schedule ignored: %v", job.ID, ignoredSchedule)
+			}
+			worker.createNext(ctx, job, scheduleInterval)
+		}
 
 		return false
 	}
-
 	if _, err := worker.queue.PatchScanJob(ctx, job.ID, store.ScanJobRunning, nil); err != nil {
 		// A conflict means somebody else claimed it first, which is the
 		// mechanism working rather than a failure: the contract allows
@@ -180,6 +210,11 @@ func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
 		worker.logf("job %s could not be claimed: %v", job.ID, err)
 
 		return false
+	}
+	if ignoredSchedule != nil {
+		// Logging after the claim means several workers racing over the same
+		// invalid job still produce one ignored-schedule decision.
+		worker.logf("job %s schedule ignored: %v", job.ID, ignoredSchedule)
 	}
 
 	scopeOrigin := "scope provided by job"
@@ -194,7 +229,9 @@ func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
 		// The result is reported even on failure: a scan that got partway
 		// found things worth keeping, and the stats say what happened.
 		worker.logf("job %s failed: %v", job.ID, err)
-		worker.fail(ctx, job, statsOf(result, err))
+		if worker.fail(ctx, job, statsOf(result, err)) {
+			worker.createNext(ctx, job, scheduleInterval)
+		}
 
 		return true
 	}
@@ -206,6 +243,7 @@ func (worker *Worker) handle(ctx context.Context, job store.ScanJob) bool {
 
 		return true
 	}
+	worker.createNext(ctx, job, scheduleInterval)
 
 	summary := result.Summary()
 	worker.logf("job %s completed: %d assets, %d findings, %d out of scope",
@@ -275,10 +313,144 @@ func (worker *Worker) scopeFor(job store.ScanJob) (*scope.Scope, string) {
 	return scope.FromTargets([]target.Target{parsed}), ""
 }
 
-func (worker *Worker) fail(ctx context.Context, job store.ScanJob, stats map[string]any) {
+func (worker *Worker) fail(ctx context.Context, job store.ScanJob, stats map[string]any) bool {
 	if _, err := worker.queue.PatchScanJob(ctx, job.ID, store.ScanJobFailed, stats); err != nil {
 		worker.logf("job %s could not be marked failed: %v", job.ID, err)
+
+		return false
 	}
+
+	return true
+}
+
+// parseSchedule accepts only the two recurrence spellings SurfaceMatrix owns.
+// Cron-looking values are deliberately left to a future contract rather than
+// guessed here.
+func parseSchedule(value string) (time.Duration, error) {
+	durationText := value
+	if strings.HasPrefix(value, "@every ") {
+		durationText = strings.TrimPrefix(value, "@every ")
+	}
+
+	interval, err := time.ParseDuration(durationText)
+	if err != nil {
+		return 0, fmt.Errorf(
+			"%q is neither a Go duration nor an @every duration: %w",
+			value,
+			err,
+		)
+	}
+	if interval < minimumScheduleInterval {
+		return 0, fmt.Errorf(
+			"%q is below the minimum interval of %s",
+			value,
+			minimumScheduleInterval,
+		)
+	}
+
+	return interval, nil
+}
+
+// scheduleDue keeps the cadence even though the contract has no run_after
+// field. The following job is created immediately, then left unclaimed until
+// the interval after the most recent finished run has elapsed.
+func (worker *Worker) scheduleDue(
+	ctx context.Context,
+	job store.ScanJob,
+	interval time.Duration,
+) (bool, error) {
+	jobs, err := worker.listJobs(ctx)
+	if err != nil {
+		return false, err
+	}
+
+	var latest time.Time
+	for _, candidate := range jobs {
+		if candidate.Target != job.Target || !sameSchedule(candidate.Schedule, job.Schedule) ||
+			(candidate.Status != store.ScanJobCompleted && candidate.Status != store.ScanJobFailed) ||
+			candidate.FinishedAt == nil {
+			continue
+		}
+		if candidate.FinishedAt.After(latest) {
+			latest = *candidate.FinishedAt
+		}
+	}
+	if latest.IsZero() {
+		return true, nil
+	}
+
+	return !worker.now().Before(latest.Add(interval)), nil
+}
+
+// createNext chains a valid recurrence after either terminal outcome.
+func (worker *Worker) createNext(
+	ctx context.Context,
+	job store.ScanJob,
+	interval time.Duration,
+) {
+	if interval == 0 {
+		return
+	}
+
+	jobs, err := worker.listJobs(ctx)
+	if err != nil {
+		worker.logf("job %s next run could not be checked: %v", job.ID, err)
+
+		return
+	}
+	// This is a check-then-create and therefore only a best-effort guard with
+	// several workers. The durable fix is a contract field for the next run
+	// time, which has been raised.
+	for _, candidate := range jobs {
+		if candidate.Target == job.Target && sameSchedule(candidate.Schedule, job.Schedule) &&
+			(candidate.Status == store.ScanJobPending || candidate.Status == store.ScanJobRunning) {
+			return
+		}
+	}
+
+	created, err := worker.queue.CreateScanJob(ctx, store.ScanJobCreate{
+		Target:   job.Target,
+		Engines:  append([]string(nil), job.Engines...),
+		Schedule: job.Schedule,
+		Scope:    append([]string(nil), job.Scope...),
+	})
+	if err != nil {
+		// In particular, the sdk refuses an empty engine list. Passing the
+		// source value through lets the sdk/runtime contract answer instead of
+		// inventing an engine configuration here.
+		worker.logf("job %s next run could not be created: %v", job.ID, err)
+
+		return
+	}
+
+	worker.logf("job %s scheduled next run as %s", job.ID, created.ID)
+}
+
+func (worker *Worker) listJobs(ctx context.Context) ([]store.ScanJob, error) {
+	jobs := []store.ScanJob{}
+	cursor := ""
+	for {
+		page, err := worker.queue.ListScanJobs(ctx, store.ScanJobFilter{
+			Limit:  store.MaxLimit,
+			Cursor: cursor,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list scan jobs: %w", err)
+		}
+		jobs = append(jobs, page.Items...)
+		if page.NextCursor == "" {
+			return jobs, nil
+		}
+		cursor = page.NextCursor
+	}
+}
+
+func sameSchedule(first, second *string) bool {
+	if first == nil || second == nil {
+		return first == nil && second == nil
+	}
+
+	return *first == *second
 }
 
 // statsOf reports what the scan did, in the shape the contract's stats field
@@ -286,13 +458,38 @@ func (worker *Worker) fail(ctx context.Context, job store.ScanJob, stats map[str
 func statsOf(result scan.Result, failure error) map[string]any {
 	summary := result.Summary()
 	stats := map[string]any{
-		"assets":        summary.Assets,
-		"services":      summary.Services,
-		"findings":      summary.Findings,
-		"diagnostics":   summary.Diagnostics,
-		"out_of_scope":  summary.OutOfScope,
-		"stages_ok":     summary.StagesOK,
-		"stages_failed": summary.StagesFailed,
+		"assets":           summary.Assets,
+		"services":         summary.Services,
+		"findings":         summary.Findings,
+		"diagnostics":      summary.Diagnostics,
+		"out_of_scope":     summary.OutOfScope,
+		"stages_ok":        summary.StagesOK,
+		"stages_failed":    summary.StagesFailed,
+		"findings_by_tier": summary.FindingsByTier,
+		"new":              result.Changes.New,
+		"changed":          result.Changes.Changed,
+		"resolved":         result.Changes.Fixed,
+		"regression":       result.Changes.Regression,
+		"unchanged":        result.Changes.Unchanged,
+	}
+
+	resolved := 0
+	resolvedAgeDays := 0.0
+	for _, entry := range result.Fixed {
+		if result.StartedAt.IsZero() || entry.FixedAt.IsZero() ||
+			!entry.FixedAt.Equal(result.StartedAt) {
+			continue
+		}
+		// This is an approximation bounded by the scan interval: the contract
+		// has no fixed_at, so the exact resolution moment is unknowable from
+		// the store.
+		resolvedAgeDays += result.StartedAt.Sub(entry.FirstSeen).Hours() / 24
+		resolved++
+	}
+	if resolved > 0 {
+		stats["resolved_age_days_mean"] = math.Round(
+			(resolvedAgeDays/float64(resolved))*10,
+		) / 10
 	}
 	if failure != nil {
 		stats["error"] = failure.Error()

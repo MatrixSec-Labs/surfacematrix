@@ -263,7 +263,7 @@ func (pipeline *Pipeline) persistFixed(
 // file this process happens to have.
 //
 // The contract carries state, first_seen and last_seen per finding, so the
-// four-state diff is exact, and since data-model v0.2.2 it carries the
+// lifecycle diff is exact, and since data-model v0.2.2 it carries the
 // counters too. Those are the server's to keep: two scanners writing the same
 // exposure would each count their own view of it, and both would be wrong.
 func (pipeline *Pipeline) historyFromStore(ctx context.Context) (history, error) {
