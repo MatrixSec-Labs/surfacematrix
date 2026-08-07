@@ -130,6 +130,7 @@ func newServeCommand(deps dependencies) *cobra.Command {
 		false,
 		"Skip active subdomain enumeration",
 	)
+	command.Flags().BoolVar(&options.scan.passive, "passive", false, passiveFlagHelp)
 	command.Flags().StringVar(
 		&options.scan.cveRules,
 		"cve-rules",
@@ -227,6 +228,7 @@ func runServe(command *cobra.Command, deps dependencies, options serveOptions) e
 				Exclusions:    exclusions,
 				Feeds:         exploitability,
 				Matcher:       matcher,
+				PassiveOnly:   options.scan.passive,
 				Store:         backend,
 				Triage:        deps.newTriage(triageConfig),
 				SuppressAbove: options.scan.minConfidence,

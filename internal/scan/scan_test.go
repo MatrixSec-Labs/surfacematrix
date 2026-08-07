@@ -285,6 +285,130 @@ func TestRunGoldenPathChainsStages(t *testing.T) {
 	}
 }
 
+// TestPassiveOnlyRunsOnlySubfinder is the safety invariant: every engine the
+// runner sees is capable of executing, so the complete invocation set must be
+// the one public-source engine and nothing else.
+func TestPassiveOnlyRunsOnlySubfinder(t *testing.T) {
+	runner := goldenPathRunner()
+	pipeline := New(Options{
+		Engines:     fakeEngineSet(),
+		Runner:      runner,
+		Now:         steppingClock(),
+		PassiveOnly: true,
+	})
+
+	if _, err := pipeline.Run(context.Background(), []string{"example.com"}); err != nil {
+		t.Fatalf("run passive pipeline: %v", err)
+	}
+
+	called := make(map[string]struct{}, len(runner.order))
+	for _, engine := range runner.order {
+		called[engine] = struct{}{}
+	}
+	if len(runner.order) != 1 || len(called) != 1 {
+		t.Fatalf("engine invocations = %v, want the set exactly {subfinder}", runner.order)
+	}
+	if _, ok := called[fakeSubfinder.Name()]; !ok {
+		t.Errorf("engine invocations = %v, want the set exactly {subfinder}", runner.order)
+	}
+}
+
+func TestPassiveOnlyReportsOmittedStages(t *testing.T) {
+	runner := goldenPathRunner()
+	pipeline := New(Options{
+		Engines:     fakeEngineSet(),
+		Runner:      runner,
+		Now:         steppingClock(),
+		PassiveOnly: true,
+	})
+
+	result, err := pipeline.Run(context.Background(), []string{"example.com"})
+	if err != nil {
+		t.Fatalf("run passive pipeline: %v", err)
+	}
+
+	reports := make(map[string]StageReport, len(result.Stages))
+	for _, report := range result.Stages {
+		reports[report.Stage] = report
+	}
+	for _, name := range []string{
+		StageActiveEnumeration,
+		StageDNSResolution,
+		StagePortScan,
+		StageWebProbe,
+		StageExposureDetection,
+	} {
+		report, ok := reports[name]
+		if !ok {
+			t.Errorf("stage %s is absent, want it reported as skipped", name)
+			continue
+		}
+		if report.Status != StageStatusSkippedNotConfigured {
+			t.Errorf("stage %s status = %q, want %q",
+				name, report.Status, StageStatusSkippedNotConfigured)
+		}
+		if !strings.Contains(strings.ToLower(report.Reason), "passive mode") {
+			t.Errorf("stage %s reason = %q, want it to name passive mode", name, report.Reason)
+		}
+	}
+}
+
+func TestPassiveOnlyProducesNamesWithoutServicesOrFindings(t *testing.T) {
+	runner := goldenPathRunner()
+	pipeline := New(Options{
+		Engines:     fakeEngineSet(),
+		Runner:      runner,
+		Now:         steppingClock(),
+		PassiveOnly: true,
+	})
+
+	result, err := pipeline.Run(context.Background(), []string{"example.com"})
+	if err != nil {
+		t.Fatalf("run passive pipeline: %v", err)
+	}
+
+	wantAssets := []string{"example.com", "api.example.com", "www.example.com"}
+	if got := assetValues(result.Assets); !equalStrings(got, wantAssets) {
+		t.Errorf("assets = %v, want passive discoveries %v", got, wantAssets)
+	}
+	if len(result.Services) != 0 {
+		t.Errorf("services = %d, want none in passive mode", len(result.Services))
+	}
+	if len(result.Findings) != 0 {
+		t.Errorf("findings = %d, want none in passive mode", len(result.Findings))
+	}
+	if !result.ProducedResults() {
+		t.Error("ProducedResults = false after subfinder ran")
+	}
+}
+
+func TestPassiveOnlyWithoutSubfinderProducesNoEngineResults(t *testing.T) {
+	runner := goldenPathRunner()
+	runner.summaries[fakeSubfinder.Name()] = statusSummary(
+		fakeSubfinder,
+		discovery.EngineStatusSkippedMissingBinary,
+		`required binary "subfinder" is unavailable`,
+	)
+	pipeline := New(Options{
+		Engines:     fakeEngineSet(),
+		Runner:      runner,
+		Now:         steppingClock(),
+		PassiveOnly: true,
+	})
+
+	result, err := pipeline.Run(context.Background(), []string{"example.com"})
+	if err != nil {
+		t.Fatalf("run passive pipeline: %v", err)
+	}
+
+	if result.ProducedResults() {
+		t.Error("ProducedResults = true, want false when subfinder could not run")
+	}
+	if !containsSubstring(result.Summary().Notes, "no discovery engine ran") {
+		t.Errorf("summary notes = %v, want the existing no-engine report", result.Summary().Notes)
+	}
+}
+
 func TestRunMergesCrossEngineDuplicates(t *testing.T) {
 	runner := goldenPathRunner()
 	// The port scanner and the web probe both report 443 on the same host...

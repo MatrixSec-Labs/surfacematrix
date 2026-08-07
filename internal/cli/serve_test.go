@@ -158,6 +158,25 @@ func TestServeRunsAPendingJob(t *testing.T) {
 	}
 }
 
+func TestServePassiveFlagReachesPipeline(t *testing.T) {
+	backend := &queueBackend{
+		Store: store.NewMemory(store.MemoryConfig{}),
+		jobs: []store.ScanJob{
+			{ID: "job-1", Target: "example.com", Status: store.ScanJobPending},
+		},
+	}
+	pipeline := &fakePipeline{result: completedResult(), backend: backend}
+
+	if _, err := executeServe(t, pipeline,
+		"--runtime-url", "http://127.0.0.1:8080", "--once", "--passive",
+	); err != nil {
+		t.Fatalf("serve passive job: %v", err)
+	}
+	if !pipeline.options.PassiveOnly {
+		t.Error("scan.Options.PassiveOnly = false for a served --passive job")
+	}
+}
+
 // TestServeRefusesJobsOutsideItsScope: the server's own scope decides what
 // this deployment may be pointed at, whoever queued the job.
 func TestServeRefusesJobsOutsideItsScope(t *testing.T) {

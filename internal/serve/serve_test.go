@@ -873,7 +873,8 @@ func (engine fakeEngine) Run(
 // pipelineScanner is the real pipeline behind the worker's interface, so the
 // assertion below is about the product rather than about a stand-in.
 type pipelineScanner struct {
-	runner *spreadingRunner
+	runner      *spreadingRunner
+	passiveOnly bool
 }
 
 func (scanner *pipelineScanner) Scan(
@@ -882,6 +883,7 @@ func (scanner *pipelineScanner) Scan(
 	authorised *scope.Scope,
 ) (scan.Result, error) {
 	pipeline := scan.New(scan.Options{
+		PassiveOnly: scanner.passiveOnly,
 		Engines: scan.EngineSet{
 			Subfinder: fakeEngine{name: "subfinder"},
 			DNSEnum:   fakeEngine{name: "dnsenum"},
@@ -1113,5 +1115,30 @@ func TestOutOfScopeAssetsAreNeverProbedInServeMode(t *testing.T) {
 	if !ok || outOfScope < 2 {
 		t.Errorf("out_of_scope = %v, want the exclusion and neighbour reported",
 			queue.stats("a")["out_of_scope"])
+	}
+}
+
+func TestPassiveWorkerJobRunsOnlySubfinder(t *testing.T) {
+	queue := newQueue("acme.test")
+	runner := &spreadingRunner{inputs: map[string][]string{}}
+	worker := newWorker(t, serve.Options{
+		Queue: queue,
+		Scanner: &pipelineScanner{
+			runner:      runner,
+			passiveOnly: true,
+		},
+	})
+
+	if _, err := worker.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run passive job: %v", err)
+	}
+	if queue.status("a") != store.ScanJobCompleted {
+		t.Fatalf("job status = %q, want completed", queue.status("a"))
+	}
+	if len(runner.inputs) != 1 {
+		t.Fatalf("engine invocation set = %v, want exactly {subfinder}", runner.inputs)
+	}
+	if _, ok := runner.inputs["subfinder"]; !ok {
+		t.Errorf("engine invocation set = %v, want exactly {subfinder}", runner.inputs)
 	}
 }
