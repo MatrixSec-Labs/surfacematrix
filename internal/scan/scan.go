@@ -106,6 +106,11 @@ type Options struct {
 	// derives one from the requested targets, which is the narrowest reading
 	// of what the operator asked for.
 	Scope *scope.Scope
+	// PassiveOnly runs public-source subdomain discovery and nothing that can
+	// send a packet to the target's infrastructure. DNS resolution is excluded
+	// too: a recursive resolver may query the target's own authoritative name
+	// servers, so passive mode yields names rather than addresses.
+	PassiveOnly bool
 	// Matcher turns service fingerprints into known vulnerabilities. Nil
 	// disables version matching, which is what a scan that only trusts
 	// working checks wants.
@@ -137,6 +142,7 @@ type Options struct {
 // Pipeline executes the scan golden path.
 type Pipeline struct {
 	engines       EngineSet
+	passiveOnly   bool
 	configs       map[string]discovery.EngineConfig
 	runner        EngineRunner
 	exclusions    *target.ExclusionSet
@@ -178,12 +184,13 @@ func New(options Options) *Pipeline {
 	}
 
 	return &Pipeline{
-		engines:    engines,
-		configs:    options.Configs,
-		runner:     runner,
-		exclusions: options.Exclusions,
-		now:        now,
-		feeds:      options.Feeds,
+		engines:     engines,
+		passiveOnly: options.PassiveOnly,
+		configs:     options.Configs,
+		runner:      runner,
+		exclusions:  options.Exclusions,
+		now:         now,
+		feeds:       options.Feeds,
 		ranker: prioritize.New(prioritize.Config{
 			Feeds:   options.Feeds,
 			Weights: options.Weights,
@@ -229,25 +236,53 @@ type stage struct {
 	engine discovery.Engine
 	inputs func(*runState) []string
 	absorb func(*Pipeline, *Result, *runState, discovery.Output)
+	// skipReason makes a report-only stage: it is visible to the operator but
+	// has no engine or input path to execute.
+	skipReason string
 	// active marks a stage that sends packets to the asset itself rather than
 	// asking somebody about it. Those are the stages scope governs: reading a
 	// public dataset about a host is not touching it, and a port scan is.
 	active bool
 }
 
-func goldenPath(engines EngineSet) []stage {
-	return []stage{
-		{StageSubdomainEnumeration, engines.Subfinder, subfinderInputs, absorbSubfinder, false},
+const passiveModeSkipReason = "skipped: passive mode sends no packets at the target"
+
+func goldenPath(engines EngineSet, passiveOnly bool) []stage {
+	stages := []stage{{
+		name:   StageSubdomainEnumeration,
+		engine: engines.Subfinder,
+		inputs: subfinderInputs,
+		absorb: absorbSubfinder,
+	}}
+	if passiveOnly {
+		// Resolving a discovered name can make a recursive resolver query the
+		// target's own authoritative name servers. That is traffic to the
+		// target's infrastructure, so passive mode returns names, not addresses,
+		// and none of the active engines are assembled into the path.
+		for _, name := range []string{
+			StageActiveEnumeration,
+			StageDNSResolution,
+			StagePortScan,
+			StageWebProbe,
+			StageExposureDetection,
+		} {
+			stages = append(stages, stage{name: name, skipReason: passiveModeSkipReason})
+		}
+
+		return stages
+	}
+
+	return append(stages,
 		// Active enumeration runs after the passive pass and before
 		// resolution: it asks the zone about names nobody published, and
 		// whatever it finds is resolved, scanned and probed like any other
 		// discovered host.
-		{StageActiveEnumeration, engines.DNSEnum, dnsenumInputs, absorbDNSEnum, false},
-		{StageDNSResolution, engines.DNSX, dnsxInputs, absorbDNSX, false},
-		{StagePortScan, engines.Naabu, naabuInputs, absorbNaabu, true},
-		{StageWebProbe, engines.HTTPX, httpxInputs, absorbHTTPX, true},
-		{StageExposureDetection, engines.Nuclei, nucleiInputs, absorbNuclei, true},
-	}
+		stage{name: StageActiveEnumeration, engine: engines.DNSEnum, inputs: dnsenumInputs, absorb: absorbDNSEnum},
+		stage{name: StageDNSResolution, engine: engines.DNSX, inputs: dnsxInputs, absorb: absorbDNSX},
+		stage{name: StagePortScan, engine: engines.Naabu, inputs: naabuInputs, absorb: absorbNaabu, active: true},
+		stage{name: StageWebProbe, engine: engines.HTTPX, inputs: httpxInputs, absorb: absorbHTTPX, active: true},
+		stage{name: StageExposureDetection, engine: engines.Nuclei, inputs: nucleiInputs, absorb: absorbNuclei, active: true},
+	)
 }
 
 // Run executes the full pipeline for the requested raw targets.
@@ -322,12 +357,15 @@ func (pipeline *Pipeline) Run(ctx context.Context, rawTargets []string) (Result,
 	state := newRunState()
 	pipeline.seed(&result, state, unified)
 
-	for _, current := range goldenPath(pipeline.engines) {
+	for _, current := range goldenPath(pipeline.engines, pipeline.passiveOnly) {
 		if err := ctx.Err(); err != nil {
 			return pipeline.finishWithoutStore(ctx, result, unified, previous), err
 		}
 
-		inputs := current.inputs(state)
+		var inputs []string
+		if current.skipReason == "" {
+			inputs = current.inputs(state)
+		}
 		if current.active {
 			// The gate. Everything an active stage is about to touch is
 			// checked against the scope here, whatever route it took to get
@@ -420,6 +458,12 @@ func (pipeline *Pipeline) runStage(
 	inputs []string,
 ) (discovery.Output, StageReport) {
 	report := StageReport{Stage: current.name, Inputs: len(inputs)}
+	if current.skipReason != "" {
+		report.Status = StageStatusSkippedNotConfigured
+		report.Reason = current.skipReason
+
+		return discovery.Output{}, report
+	}
 	if current.engine == nil {
 		report.Status = StageStatusSkippedNotConfigured
 		report.Reason = "no engine is configured for this stage"

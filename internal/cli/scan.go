@@ -93,6 +93,7 @@ type scanOptions struct {
 	resolvers        []string
 	wordlist         string
 	passiveDNS       bool
+	passive          bool
 	scopeEntries     []string
 	scopeFile        string
 	rate             int
@@ -140,7 +141,9 @@ func newScanCommand(deps dependencies) *cobra.Command {
 			"Subdomains are enumerated actively as well as passively: each requested " +
 			"zone is asked for a transfer, and names from a wordlist are tried against " +
 			"it. That is what finds the staging host nobody published. Use " +
-			"--passive-dns to ask public sources only.\n\n" +
+			"--passive-dns to omit only this active-enumeration stage. Use --passive " +
+			"for public-source inventory that sends no packets at the target's " +
+			"infrastructure; it returns names without resolving or probing them.\n\n" +
 			"AI triage runs only when " + triage.EnvURL + ", " + triage.EnvProvider +
 			" and " + triage.EnvModel + " are set, and every model call goes " +
 			"through the Matrix AI Gateway. Without them the scan is unchanged " +
@@ -277,6 +280,7 @@ func newScanCommand(deps dependencies) *cobra.Command {
 		"Skip active subdomain enumeration: no zone-transfer attempt and no wordlist, "+
 			"leaving discovery to what public sources already publish",
 	)
+	command.Flags().BoolVar(&options.passive, "passive", false, passiveFlagHelp)
 	command.Flags().StringSliceVar(
 		&options.resolvers,
 		"resolvers",
@@ -489,6 +493,7 @@ func runScan(
 
 	pipeline := deps.newPipeline(scan.Options{
 		Scope:         authorised,
+		PassiveOnly:   options.passive,
 		Matcher:       matcher,
 		Configs:       engineConfigs(options),
 		Exclusions:    exclusions,
@@ -528,6 +533,9 @@ func runScan(
 
 	return nil
 }
+
+const passiveFlagHelp = "Use only public-source subdomain discovery; send no packets at " +
+	"the target's infrastructure (names only, without DNS resolution or probing)"
 
 func writeResult(writer io.Writer, result scan.Result, jsonOutput bool) error {
 	if jsonOutput {

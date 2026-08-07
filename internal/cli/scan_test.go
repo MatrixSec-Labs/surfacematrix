@@ -189,6 +189,17 @@ func TestScanWritesTableByDefault(t *testing.T) {
 	}
 }
 
+func TestScanPassiveFlagReachesPipeline(t *testing.T) {
+	pipeline := &fakePipeline{result: completedResult()}
+
+	if _, _, err := executeScan(t, pipeline, "example.com", "--passive"); err != nil {
+		t.Fatalf("execute passive scan: %v", err)
+	}
+	if !pipeline.options.PassiveOnly {
+		t.Error("scan.Options.PassiveOnly = false after --passive")
+	}
+}
+
 func TestScanWritesJSONWithFlag(t *testing.T) {
 	pipeline := &fakePipeline{result: completedResult()}
 
